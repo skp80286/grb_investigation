@@ -92,7 +92,7 @@ lc_plot_settings_grb230812B = {
     },
 }
 lc_plot_settings_default = {
-    "xlim": (1e2, 4e6),
+    "xlim": (1e2, 1e7),
     "ylim": (1e-9, 1e5),
     "multipliers": {
         "X-ray(10keV)": 50,

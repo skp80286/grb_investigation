@@ -95,6 +95,13 @@ def parse_log_file(path):
             bic = float(m.group(1))
             break
 
+    logdet = ""
+    for line in reversed(lines):
+        m = re.search(r"logdet[=:]\s*([0-9.+-]+)", line)
+        if m:
+            logdet = float(m.group(1))
+            break
+
     lnz = ""
     for line in reversed(lines):
         m = re.search(r"lnZ=([0-9.+-]+)", line)
@@ -136,6 +143,7 @@ def parse_log_file(path):
         "livepoints": livepoints,
         "n_obs": n_obs,
         "bic": bic,
+        "logdet": logdet,
         "lnz": lnz,
         "lnz_err": lnz_err,
         "max_rel_sigma": max_sigma,
@@ -155,6 +163,7 @@ def build_rows(runs):
         ("livepoints", lambda r: r["livepoints"]),
         ("n_observations", lambda r: r["n_obs"]),
         ("BIC", lambda r: sci2(r["bic"])),
+        ("logdet", lambda r: sci2(r["logdet"])),
         ("lnZ", lambda r: sci2(r["lnz"])),
         ("lnZErr", lambda r: sci2(r["lnz_err"])),
         ("max_rel_sigma", lambda r: sci2(r["max_rel_sigma"])),

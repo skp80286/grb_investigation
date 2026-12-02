@@ -73,7 +73,7 @@ from lc_plot_settings import lc_plot_settings_default
 LN10 = np.log(10.0)
 
 # Six observer times, equally spaced in log t from 1e3 s to 1e6 s.
-SPECTRUM_EPOCHS_S = np.logspace(3, 6, 6)
+SPECTRUM_EPOCHS_S = [220000]  # np.logspace(3, 6, 4)
 
 # Radio includes mm and sub-mm. X-ray starts above the UV.
 # NIR, optical, and UV lie between and hold the spectral break.
@@ -2455,6 +2455,118 @@ def _spectrum_leg_curve(leg, pad_low, pad_high):
     return nu_line, 10**log_f
 
 
+def _optical_xray_leg(frequency, flux, fit):
+    """
+    Optical–X-ray slope already fit for this epoch.
+
+    Uses that leg when the spectrum fit produced one. Otherwise fits
+    the optical and X-ray points on their own.
+    """
+
+    if fit is not None:
+        for leg in fit["legs"]:
+            if leg["name"] == "optical-X-ray":
+                return leg
+
+    frequency = np.asarray(frequency, dtype=float)
+    flux = np.asarray(flux, dtype=float)
+    regime = _spectrum_regimes(frequency)
+    mask = (regime == "optical") | (regime == "xray")
+
+    if np.count_nonzero(mask) < 2:
+        return None
+
+    return _spectrum_leg(frequency[mask], flux[mask], "optical-X-ray")
+
+
+def spectrum_nu_m(frequency, flux, fit):
+    """
+    Broken power law that rises as ν^{1/3} from the radio and meets
+    the optical–X-ray slope.
+
+    The meeting point is ν_m and F_ν,max. The radio points set the
+    normalization of the rising leg, F_ν ∝ ν^{1/3}. None when the
+    radio anchor or the optical–X-ray slope is missing, or the two
+    slopes are parallel.
+    """
+
+    ox = _optical_xray_leg(frequency, flux, fit)
+
+    if ox is None:
+        return None
+
+    frequency = np.asarray(frequency, dtype=float)
+    flux = np.asarray(flux, dtype=float)
+    radio = (frequency < SPECTRUM_RADIO_HZ) & (frequency > 0) & (flux > 0)
+
+    if not np.any(radio):
+        return None
+
+    nu_radio = frequency[radio]
+    f_radio = flux[radio]
+
+    # log10 F = log_f_1hz + (1/3) log10 ν
+    log_f_1hz = float(np.mean(np.log10(f_radio) - np.log10(nu_radio) / 3.0))
+    beta = float(ox["beta"])
+    slope_sum = beta + 1.0 / 3.0
+
+    if abs(slope_sum) < 1e-8:
+        return None
+
+    # log10 F = log_f_ox_1hz - β log10 ν
+    log_f_ox_1hz = ox["log_f_ref"] + beta * np.log10(ox["nu_ref"])
+    log_nu_m = (log_f_ox_1hz - log_f_1hz) / slope_sum
+    log_f_max = log_f_1hz + log_nu_m / 3.0
+    nu_m = 10**log_nu_m
+    f_max = 10**log_f_max
+
+    if not np.isfinite(nu_m) or not np.isfinite(f_max) or nu_m <= 0 or f_max <= 0:
+        return None
+
+    return {
+        "nu_m": float(nu_m),
+        "f_max": float(f_max),
+        "nu_radio": float(np.min(nu_radio)),
+        "nu_high": float(ox["nu_max"]),
+        "log_f_1hz": log_f_1hz,
+        "beta_ox": beta,
+        "nu_ref": float(ox["nu_ref"]),
+        "log_f_ref": float(ox["log_f_ref"]),
+    }
+
+
+def _spectrum_nu_m_curve(peak):
+    """Dashed broken power law: ν^{1/3} from the radio, then β_ox."""
+
+    nu_m = peak["nu_m"]
+    nu_radio = peak["nu_radio"]
+    nu_high = peak["nu_high"]
+
+    nu_rise = np.logspace(np.log10(nu_radio), np.log10(nu_m), 48)
+    f_rise = 10 ** (peak["log_f_1hz"] + np.log10(nu_rise) / 3.0)
+
+    nu_fall = np.logspace(np.log10(nu_m), np.log10(nu_high), 48)
+    f_fall = 10 ** (
+        peak["log_f_ref"] - peak["beta_ox"] * np.log10(nu_fall / peak["nu_ref"])
+    )
+
+    return (
+        np.concatenate([nu_rise, nu_fall[1:]]),
+        np.concatenate([f_rise, f_fall[1:]]),
+    )
+
+
+def _spectrum_nu_m_label(peak):
+    """Text placed on the ν_m, F_ν,max point."""
+
+    return "\n".join(
+        [
+            rf"$\nu_{{\rm m}}={peak['nu_m']:.3g}$ Hz",
+            rf"$F_{{\nu,\rm max}}={peak['f_max']:.3g}$ mJy",
+        ]
+    )
+
+
 def _spectrum_beta_label(leg):
     """Slope label for one spectrum leg."""
 
@@ -2513,13 +2625,56 @@ def spectrum_table(spectrum):
     return base.reset_index()
 
 
-def plot_model_spectrum(spectrum, output=None):
+def _observations_near_epoch(data, epoch, fraction=0.05):
+    """
+    Detections within `fraction` of one epoch.
+
+    Returns frequency (Hz), flux (mJy), and flux error. Upper limits
+    are left out. The error is 0 when FluxErrs is missing or negative.
+    """
+
+    empty = np.array([], dtype=float)
+
+    if data is None or len(data) == 0:
+        return empty, empty, empty
+
+    times = pd.to_numeric(data["Times"], errors="coerce").to_numpy(dtype=float)
+    fluxes = pd.to_numeric(data["Fluxes"], errors="coerce").to_numpy(dtype=float)
+    errors = pd.to_numeric(data["FluxErrs"], errors="coerce").to_numpy(dtype=float)
+    freqs = pd.to_numeric(data["Freqs"], errors="coerce").to_numpy(dtype=float)
+    upper = _is_upper_limit(data["UL"]).to_numpy()
+    epoch = float(epoch)
+
+    near = (
+        np.isfinite(times)
+        & np.isfinite(fluxes)
+        & np.isfinite(freqs)
+        & (times > 0)
+        & (fluxes > 0)
+        & (freqs > 0)
+        & (np.abs(times - epoch) <= fraction * epoch)
+        & ~upper
+    )
+
+    errors = errors[near]
+    errors[~np.isfinite(errors) | (errors < 0)] = 0.0
+
+    return freqs[near], fluxes[near], errors
+
+
+def plot_model_spectrum(spectrum, output=None, data=None):
     """
     One plot: every epoch is a different color.
 
-    Each epoch is fit with a broken power law: radio through optical
-    and optical through X-ray. A missing radio or X-ray band drops
-    that leg. β is written on each leg.
+    Fluxes from the light-curve power law are hollow circles. Detections
+    within 5% of that epoch are filled circles with error bars. Each
+    epoch is fit with a broken power law: radio through optical and
+    optical through X-ray. A missing radio or X-ray band drops that
+    leg. β is written on each leg.
+
+    A second, dashed broken power law rises as ν^{1/3} from the radio
+    point and follows the optical–X-ray slope once the two meet. That
+    point is labeled ν_m and F_ν,max.
     """
 
     epochs = list(dict.fromkeys(spectrum["epoch_s"].tolist()))
@@ -2528,13 +2683,17 @@ def plot_model_spectrum(spectrum, output=None):
     fig, ax = plt.subplots(figsize=(4, 2.75))
 
     fitted_flux = []
+    extra_nu = []
+    observed_nu = []
+    observed_flux = []
+    drew_observations = False
+    drew_peak = False
 
     for epoch, color in zip(epochs, colors):
         piece = spectrum[np.isclose(spectrum["epoch_s"], epoch)]
         nu, flux = _spectrum_curve(piece["frequency_Hz"], piece["flux_mJy"])
 
         model_piece = piece[~piece["measured"]]
-        measured_piece = piece[piece["measured"]]
 
         extrapolated = (
             bool(model_piece["extrapolated"].iloc[0]) if len(model_piece) else False
@@ -2552,35 +2711,34 @@ def plot_model_spectrum(spectrum, output=None):
                 model_piece["frequency_Hz"], model_piece["flux_mJy"]
             )
 
-            ax.errorbar(
+            ax.plot(
                 nu_model,
                 flux_model,
-                fmt="o",
-                color=color,
-                ecolor=color,
-                mec="black",
-                capsize=2,
-                markersize=5,
-                elinewidth=0.6,
                 linestyle="none",
+                marker="o",
+                color=color,
+                markerfacecolor="none",
+                markeredgecolor=color,
+                markeredgewidth=1.1,
+                markersize=6.5,
                 label=marker_label,
                 zorder=3,
             )
 
             marker_label = None
 
-        if len(measured_piece):
-            nu_measured, flux_measured = _spectrum_curve(
-                measured_piece["frequency_Hz"], measured_piece["flux_mJy"]
-            )
+        nu_obs, flux_obs, err_obs = _observations_near_epoch(data, epoch)
 
+        if len(nu_obs):
             ax.errorbar(
-                nu_measured,
-                flux_measured,
-                fmt="s",
+                nu_obs,
+                flux_obs,
+                yerr=err_obs,
+                fmt="o",
                 color=color,
                 ecolor=color,
-                mec="black",
+                markerfacecolor=color,
+                markeredgecolor="black",
                 capsize=2,
                 markersize=5,
                 elinewidth=0.6,
@@ -2588,6 +2746,10 @@ def plot_model_spectrum(spectrum, output=None):
                 label=marker_label,
                 zorder=4,
             )
+
+            observed_nu.append(nu_obs)
+            observed_flux.append(flux_obs)
+            drew_observations = True
 
         if fit is None:
             continue
@@ -2628,13 +2790,64 @@ def plot_model_spectrum(spectrum, output=None):
                 zorder=5,
             )
 
-    nu_all = spectrum["frequency_Hz"].to_numpy()
+        peak = spectrum_nu_m(nu, flux, fit)
+
+        if peak is not None:
+            nu_peak, flux_peak = _spectrum_nu_m_curve(peak)
+
+            extra_nu.append(nu_peak)
+            fitted_flux.append(flux_peak)
+            drew_peak = True
+
+            ax.plot(
+                nu_peak,
+                flux_peak,
+                "--",
+                color=color,
+                linewidth=1.2,
+                zorder=2,
+            )
+
+            ax.plot(
+                peak["nu_m"],
+                peak["f_max"],
+                linestyle="none",
+                marker="+",
+                color=color,
+                markersize=8,
+                markeredgewidth=1.2,
+                zorder=5,
+            )
+
+            ax.annotate(
+                _spectrum_nu_m_label(peak),
+                xy=(peak["nu_m"], peak["f_max"]),
+                xytext=(-4, 8),
+                textcoords="offset points",
+                ha="right",
+                va="bottom",
+                color=color,
+                fontsize=8,
+                annotation_clip=False,
+                clip_on=False,
+                zorder=5,
+            )
+
+    nu_all = [spectrum["frequency_Hz"].to_numpy()]
+    flux_values = [spectrum["flux_mJy"].to_numpy()]
 
     if fitted_flux:
-        flux_all = np.concatenate([spectrum["flux_mJy"].to_numpy(), *fitted_flux])
+        flux_values.extend(fitted_flux)
 
-    else:
-        flux_all = spectrum["flux_mJy"].to_numpy()
+    if extra_nu:
+        nu_all.extend(extra_nu)
+
+    if observed_nu:
+        nu_all.extend(observed_nu)
+        flux_values.extend(observed_flux)
+
+    nu_all = np.concatenate(nu_all)
+    flux_all = np.concatenate(flux_values)
 
     log_nu = np.log10(nu_all)
     pad_nu = 0.04 * max(log_nu.max() - log_nu.min(), 0.3)
@@ -2654,19 +2867,46 @@ def plot_model_spectrum(spectrum, output=None):
 
     handles, labels = ax.get_legend_handles_labels()
 
-    if spectrum["measured"].any():
+    if (~spectrum["measured"]).any():
         handles.append(
             Line2D(
                 [],
                 [],
                 linestyle="none",
-                marker="s",
-                color="0.3",
+                marker="o",
+                markerfacecolor="none",
+                markeredgecolor="0.2",
+                markeredgewidth=1.1,
+                markersize=6.5,
+            )
+        )
+        labels.append("power law")
+
+    if drew_observations:
+        handles.append(
+            Line2D(
+                [],
+                [],
+                linestyle="none",
+                marker="o",
+                markerfacecolor="0.2",
                 markeredgecolor="black",
                 markersize=5,
             )
         )
-        labels.append("measured")
+        labels.append("observed")
+
+    if drew_peak:
+        handles.append(
+            Line2D(
+                [],
+                [],
+                linestyle="--",
+                color="0.2",
+                linewidth=1.2,
+            )
+        )
+        labels.append(r"$\nu_m$")
 
     ax.legend(handles, labels, loc="best", fontsize=9)
 
@@ -2712,6 +2952,15 @@ def print_spectrum(spectrum):
             for leg in fit["legs"]:
                 print(f"  {leg['name']}: beta = {leg['beta']:.3f}    F_nu ∝ nu^(-beta)")
 
+            peak = spectrum_nu_m(nu, flux, fit)
+
+            if peak is not None:
+                print(
+                    f"  nu_m = {peak['nu_m']:.3g} Hz"
+                    f"    F_nu,max = {peak['f_max']:.3g} mJy"
+                )
+                print("  dashed: F_nu ∝ nu^(+1/3) from the radio to nu_m, then beta_ox")
+
         for row in piece.itertuples(index=False):
             origin = "  (measured)" if row.measured else ""
 
@@ -2745,7 +2994,7 @@ def write_spectrum(data, fits, lightcurve_output):
 
     print(f"\nSaved spectrum table to: {csv_path}")
 
-    plot_model_spectrum(spectrum, str(pdf_path))
+    plot_model_spectrum(spectrum, str(pdf_path), data)
 
     return spectrum
 

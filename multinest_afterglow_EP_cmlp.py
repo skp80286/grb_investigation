@@ -31,6 +31,7 @@ import astropy
 from astropy.cosmology import Planck15 as cosmo
 from scipy import stats
 from scipy.optimize import curve_fit, minimize, newton
+from scipy.special import erf
 import logging
 import argparse
 import requests
@@ -68,12 +69,14 @@ chat_id = os.environ["Tele_Transient_chat_id"]
 def params_for_jetsimpy_model(params):
     """Copy params for model().
 
-    Sets ``spreading`` from ``--spreading``. With ``--use_ksi``, sets logthv
-    from logksi + logthc (thv = xi * thc).
+    Sets ``spreading`` from ``--spreading`` and ``use_ul`` from ``--use_ul``
+    (each 0 or 1). With ``--use_ksi``, sets logthv from logksi + logthc
+    (thv = xi * thc).
     """
 
     p = dict(params)
-    p["spreading"] = bool(args.spreading)
+    p["spreading"] = int(args.spreading)
+    p["use_ul"] = int(args.use_ul)
 
     if args.use_ksi:
         if "logksi" in p:
@@ -155,6 +158,172 @@ def build_obs_weights(filt_values, band_targets=None):
 # are placeholders (zero, or a failed magnitude conversion), not uncertainties.
 UL_MIN_FRACTIONAL_ERROR = 1e-4
 LLH_PENALTY = -1e100
+# redback GaussianLikelihoodWithUpperLimits default: the quoted limit is this
+# many sigma, so the measurement sigma is F_lim / REDBACK_UPPER_LIMIT_SIGMA.
+REDBACK_UPPER_LIMIT_SIGMA = 3.0
+
+
+def load_observations(
+    path,
+    *,
+    use_ul,
+    overweight_errors,
+    use_band_weights,
+    equal_band_weights,
+    band_weights,
+):
+    """Load the observation CSV and build the arrays used by the likelihood.
+
+    Prints the Gaussian log-determinant of the fractional flux errors.
+    """
+    data = pd.read_csv(path)
+    required_columns = ["Times", "Freqs", "Fluxes", "FluxErrs"]
+
+    if not all(col in data.columns for col in required_columns):
+        logger.error(f"Input CSV file is missing required columns: {required_columns}")
+        raise ValueError(
+            f"Input CSV file is missing required columns: {required_columns}"
+        )
+
+    if "UL" in data.columns:
+        ul_mask = (
+            data["UL"]
+            .astype(str)
+            .str.strip()
+            .str.upper()
+            .isin({"Y", "YES", "TRUE", "T", "1"})
+        )
+        if not use_ul:
+            n_ul = int(ul_mask.sum())
+            data = data.loc[~ul_mask]
+            logger.info(
+                "Dropped %d upper-limit rows (pass --use_ul to include them in the fit).",
+                n_ul,
+            )
+        else:
+            logger.info(
+                "Considering upper limits in likelihood as requested (--use_ul set)."
+            )
+
+    data = data[data["Fluxes"] > 0]  # taking detections only
+    if len(data) == 0:
+        logger.error("len of the input data is zero")
+
+    obs_time = data["Times"].to_numpy()  # time in seconds
+    obs_nu = data["Freqs"].to_numpy()  # in Hz
+    obs_flux = data["Fluxes"].to_numpy()  # in mJy
+    obs_flux_err = data["FluxErrs"].to_numpy()  # in mJy
+    if overweight_errors:
+        min_err = 0.1 * obs_flux
+        n_floored = int(np.sum(obs_flux_err < min_err))
+        obs_flux_err = np.maximum(obs_flux_err, min_err)
+        logger.info(
+            "Floored flux errors at 10%% of flux for %d/%d points",
+            n_floored,
+            len(obs_flux_err),
+        )
+
+    if use_ul and "UL" in data.columns:
+        obs_ul = (
+            data["UL"]
+            .astype(str)
+            .str.strip()
+            .str.upper()
+            .isin({"Y", "YES", "TRUE", "T", "1"})
+            .to_numpy()
+        )
+    else:
+        obs_ul = np.zeros(len(obs_flux), dtype=bool)
+
+    det = ~obs_ul
+    bad_det = det & (~np.isfinite(obs_flux_err) | (obs_flux_err <= 0))
+    if np.any(bad_det):
+        n_bad = int(bad_det.sum())
+        logger.error("%d detections have non-positive or non-finite FluxErrs", n_bad)
+        raise ValueError(f"{n_bad} detections have non-positive or non-finite FluxErrs")
+
+    # σ on ln(flux). Fixed by the data, so the normalization is constant.
+    sigma_ln = np.full(len(obs_flux), np.nan, dtype=float)
+    det_lognorm = np.zeros(len(obs_flux), dtype=float)
+    sigma_ln[det] = obs_flux_err[det] / obs_flux[det]
+    det_lognorm[det] = -0.5 * np.log(2.0 * np.pi * sigma_ln[det] ** 2)
+    logger.info(
+        "Detections enter as a Gaussian in ln(flux), sigma = FluxErrs/Fluxes, "
+        "n_det=%d.",
+        int(det.sum()),
+    )
+
+    # Linear-flux uncertainty for the censored upper-limit term.
+    sigma_ul = np.full(len(obs_flux), np.nan, dtype=float)
+    if np.any(obs_ul):
+        sigma_ul[obs_ul] = obs_flux_err[obs_ul]
+        missing_ul = obs_ul & (
+            ~np.isfinite(sigma_ul)
+            | (sigma_ul <= 0)
+            | (sigma_ul < UL_MIN_FRACTIONAL_ERROR * obs_flux)
+        )
+        n_missing_ul = int(missing_ul.sum())
+        if n_missing_ul:
+            sigma_ul[missing_ul] = obs_flux[missing_ul] / 3.0
+            logger.info(
+                "Treating %d upper limits with missing or unusable FluxErrs "
+                "as 3-sigma limits (sigma = flux/3). Fractional errors below "
+                "%.0e are unusable.",
+                n_missing_ul,
+                UL_MIN_FRACTIONAL_ERROR,
+            )
+        logger.info(
+            "Upper limits enter as ln Φ((F_lim - F_model) / sigma), n_ul=%d.",
+            int(obs_ul.sum()),
+        )
+
+    err = np.where(obs_flux > 0, obs_flux_err / obs_flux, np.inf)
+    err = np.where(err <= 0, np.finfo(float).tiny, err)
+    logdet = np.sum(np.log(2.0 * np.pi * err**2))
+    print(f"logdet: {logdet}")
+
+    obs_weights = np.ones(len(obs_flux), dtype=float)
+    if use_band_weights and equal_band_weights:
+        logger.warning(
+            "Both --use_band_weights and --equal_band_weights are set; "
+            "using band_weights cumulative targets."
+        )
+    if use_band_weights:
+        obs_weights = build_obs_weights(data["Filt"], band_targets=band_weights)
+        logger.info(
+            f"Applied configured cumulative band weights: {band_weights}; "
+            f"total weight={np.sum(obs_weights):.3f}"
+        )
+    elif equal_band_weights:
+        obs_weights = build_obs_weights(data["Filt"], band_targets=None)
+        logger.info(
+            "Applied equal cumulative band weights (1 per band); "
+            f"total weight={np.sum(obs_weights):.3f}"
+        )
+
+    obs_table = data[["Times", "Filt", "Fluxes"]].rename(
+        columns={"Times": "time_s", "Filt": "band", "Fluxes": "flux_mJy"}
+    )
+    logger.info(
+        "Observations table (%d total):\n%s",
+        len(obs_table),
+        obs_table.to_string(index=False, float_format=lambda x: f"{x:.4g}"),
+    )
+    logger.info(f"Observations file has {len(obs_flux)} records.")
+
+    return (
+        obs_time,
+        obs_nu,
+        obs_flux,
+        obs_flux_err,
+        obs_ul,
+        sigma_ln,
+        det_lognorm,
+        sigma_ul,
+        err,
+        logdet,
+        obs_weights,
+    )
 
 
 def log_likelihood_old(cube, ndim, nparams):
@@ -201,7 +370,7 @@ def log_likelihood_old(cube, ndim, nparams):
     chi2 = np.sum(chi2_terms)
     # logger.info(f"weighted residuals={residuals}")
     # llh = -0.5 * np.sum(residuals**2)
-    llh = logdet - chi2
+    llh = -0.5 * logdet - chi2
     global count
     count += 1
     if count % 1000 == 0:
@@ -215,7 +384,7 @@ def log_likelihood_old(cube, ndim, nparams):
     return llh
 
 
-def log_likelihood(cube, ndim, nparams):
+def log_likelihood_1(cube, ndim, nparams):
     """Log-normal detections and censored linear-flux upper limits.
 
     Detections, with σ_ln = σ_F / F:
@@ -263,6 +432,71 @@ def log_likelihood(cube, ndim, nparams):
     llh = float(np.sum(lnl * obs_weights))
     if not np.isfinite(llh):
         return LLH_PENALTY
+
+    global count
+    count += 1
+    if count % 1000 == 0:
+        logger.info(f"count={count}, llh={llh}")
+    global maxllh
+    if llh > maxllh:
+        maxllh = llh
+    return llh
+
+
+def log_likelihood_redback(cube, ndim, nparams):
+    """Gaussian flux likelihood used by redback.
+
+    Detections follow ``GaussianLikelihood``: with residual F - F_model and
+    sigma = FluxErrs,
+
+        ln L = -1/2 (residual / sigma)^2 - 1/2 ln(2 pi sigma^2)
+
+    Upper limits follow ``GaussianLikelihoodWithUpperLimits`` with the default
+    3-sigma limit. The measurement sigma is F_lim / 3, and
+
+        ln L = ln Phi((F_lim - F_model) / sigma)
+
+    with Phi the standard-normal CDF, clipped to [1e-30, 1 - 1e-30] before
+    the log. Band weights are not applied.
+    """
+    params = {name: cube[i] for i, name in enumerate(param_names)}
+    for name in priors_uniform.keys():
+        if priors_uniform[name]["low"] == priors_uniform[name]["high"]:
+            params[name] = priors_uniform[name]["low"]
+    params["jetType"] = args.jetType
+    params["z"] = args.redshift
+    try:
+        model_flux = model(obs_time, obs_nu, params_for_jetsimpy_model(params))
+    except Exception as e:
+        logger.warning(
+            "log_likelihood_redback: model failed (%s); returning penalty llh", e
+        )
+        return LLH_PENALTY
+
+    model_flux = np.asarray(model_flux, dtype=float).reshape(-1)
+    if model_flux.size != obs_flux.size or not np.all(np.isfinite(model_flux)):
+        return LLH_PENALTY
+
+    det = ~obs_ul
+    if np.any(det):
+        residual = obs_flux[det] - model_flux[det]
+        sigma = obs_flux_err[det]
+        detection_ll = np.sum(
+            -((residual / sigma) ** 2) / 2 - np.log(2 * np.pi * sigma**2) / 2
+        )
+    else:
+        detection_ll = 0.0
+
+    if np.any(obs_ul):
+        sigma_measurement = obs_flux[obs_ul] / REDBACK_UPPER_LIMIT_SIGMA
+        standardized = (obs_flux[obs_ul] - model_flux[obs_ul]) / sigma_measurement
+        cdf_values = 0.5 * (1.0 + erf(standardized / np.sqrt(2.0)))
+        cdf_values = np.clip(cdf_values, 1e-30, 1.0 - 1e-30)
+        ul_ll = np.sum(np.log(cdf_values))
+    else:
+        ul_ll = 0.0
+
+    llh = float(np.nan_to_num(detection_ll + ul_ll))
 
     global count
     count += 1
@@ -582,153 +816,41 @@ if not args.post_process_only and not args.plot_only:
         logger.info(f"{key}: {value}")
     logger.info(f"###########################")
 
-    data = pd.read_csv(file)
-    required_columns = ["Times", "Freqs", "Fluxes", "FluxErrs"]
-
-    if not all(col in data.columns for col in required_columns):
-        logger.error(f"Input CSV file is missing required columns: {required_columns}")
-        raise ValueError(
-            f"Input CSV file is missing required columns: {required_columns}"
-        )
-
-    if "UL" in data.columns:
-        ul_mask = (
-            data["UL"]
-            .astype(str)
-            .str.strip()
-            .str.upper()
-            .isin({"Y", "YES", "TRUE", "T", "1"})
-        )
-        if not args.use_ul:
-            n_ul = int(ul_mask.sum())
-            data = data.loc[~ul_mask]
-            logger.info(
-                "Dropped %d upper-limit rows (pass --use_ul to include them in the fit).",
-                n_ul,
-            )
-        else:
-            logger.info(
-                "Considering upper limits in likelihood as requested (--use_ul set)."
-            )
-
-    data = data[data["Fluxes"] > 0]  # taking detections only
-    if len(data) == 0:
-        logger.error("len of the input data is zero")
-
-    obs_time = data["Times"].to_numpy()  # time in seconds
-    obs_nu = data["Freqs"].to_numpy()  # in Hz
-    obs_flux = data["Fluxes"].to_numpy()  # in mJy
-    obs_flux_err = data["FluxErrs"].to_numpy()  # in mJy
-    if args.overweight_errors:
-        min_err = 0.1 * obs_flux
-        n_floored = int(np.sum(obs_flux_err < min_err))
-        obs_flux_err = np.maximum(obs_flux_err, min_err)
-        logger.info(
-            "Floored flux errors at 10%% of flux for %d/%d points",
-            n_floored,
-            len(obs_flux_err),
-        )
-
-    if args.use_ul and "UL" in data.columns:
-        obs_ul = (
-            data["UL"]
-            .astype(str)
-            .str.strip()
-            .str.upper()
-            .isin({"Y", "YES", "TRUE", "T", "1"})
-            .to_numpy()
-        )
-    else:
-        obs_ul = np.zeros(len(obs_flux), dtype=bool)
-
-    det = ~obs_ul
-    bad_det = det & (~np.isfinite(obs_flux_err) | (obs_flux_err <= 0))
-    if np.any(bad_det):
-        n_bad = int(bad_det.sum())
-        logger.error("%d detections have non-positive or non-finite FluxErrs", n_bad)
-        raise ValueError(f"{n_bad} detections have non-positive or non-finite FluxErrs")
-
-    # σ on ln(flux). Fixed by the data, so the normalization is constant.
-    sigma_ln = np.full(len(obs_flux), np.nan, dtype=float)
-    det_lognorm = np.zeros(len(obs_flux), dtype=float)
-    sigma_ln[det] = obs_flux_err[det] / obs_flux[det]
-    det_lognorm[det] = -0.5 * np.log(2.0 * np.pi * sigma_ln[det] ** 2)
-    logger.info(
-        "Detections enter as a Gaussian in ln(flux), sigma = FluxErrs/Fluxes, "
-        "n_det=%d.",
-        int(det.sum()),
+    (
+        obs_time,
+        obs_nu,
+        obs_flux,
+        obs_flux_err,
+        obs_ul,
+        sigma_ln,
+        det_lognorm,
+        sigma_ul,
+        err,
+        logdet,
+        obs_weights,
+    ) = load_observations(
+        file,
+        use_ul=args.use_ul,
+        overweight_errors=args.overweight_errors,
+        use_band_weights=args.use_band_weights,
+        equal_band_weights=args.equal_band_weights,
+        band_weights=band_weights,
     )
-
-    # Linear-flux uncertainty for the censored upper-limit term.
-    sigma_ul = np.full(len(obs_flux), np.nan, dtype=float)
-    if np.any(obs_ul):
-        sigma_ul[obs_ul] = obs_flux_err[obs_ul]
-        missing_ul = obs_ul & (
-            ~np.isfinite(sigma_ul)
-            | (sigma_ul <= 0)
-            | (sigma_ul < UL_MIN_FRACTIONAL_ERROR * obs_flux)
-        )
-        n_missing_ul = int(missing_ul.sum())
-        if n_missing_ul:
-            sigma_ul[missing_ul] = obs_flux[missing_ul] / 3.0
-            logger.info(
-                "Treating %d upper limits with missing or unusable FluxErrs "
-                "as 3-sigma limits (sigma = flux/3). Fractional errors below "
-                "%.0e are unusable.",
-                n_missing_ul,
-                UL_MIN_FRACTIONAL_ERROR,
-            )
-        logger.info(
-            "Upper limits enter as ln Φ((F_lim - F_model) / sigma), n_ul=%d.",
-            int(obs_ul.sum()),
-        )
-
-    err = np.where(obs_flux > 0, obs_flux_err / obs_flux, np.inf)
-    err = np.where(err <= 0, np.finfo(float).tiny, err)
-    logdet = np.sum(np.log(2.0 * np.pi * err**2))
-
-    obs_weights = np.ones(len(obs_flux), dtype=float)
-    if args.use_band_weights and args.equal_band_weights:
-        logger.warning(
-            "Both --use_band_weights and --equal_band_weights are set; "
-            "using band_weights cumulative targets."
-        )
-    if args.use_band_weights:
-        obs_weights = build_obs_weights(data["Filt"], band_targets=band_weights)
-        logger.info(
-            f"Applied configured cumulative band weights: {band_weights}; "
-            f"total weight={np.sum(obs_weights):.3f}"
-        )
-    elif args.equal_band_weights:
-        obs_weights = build_obs_weights(data["Filt"], band_targets=None)
-        logger.info(
-            "Applied equal cumulative band weights (1 per band); "
-            f"total weight={np.sum(obs_weights):.3f}"
-        )
 
     maxllh = -1e6
-
-    obs_table = data[["Times", "Filt", "Fluxes"]].rename(
-        columns={"Times": "time_s", "Filt": "band", "Fluxes": "flux_mJy"}
-    )
-    logger.info(
-        "Observations table (%d total):\n%s",
-        len(obs_table),
-        obs_table.to_string(index=False, float_format=lambda x: f"{x:.4g}"),
-    )
-    logger.info(f"Observations file has {len(obs_flux)} records.")
     logger.info(f"Starting MultiNest run with {n_params} parameters: {param_names}.")
     result = None
     try:
         result = pymultinest.run(
-            log_likelihood,
+            log_likelihood_redback,
             log_prior,
             n_params,
             outputfiles_basename=outputfiles_basename,
             n_live_points=args.livepoints,
-            sampling_efficiency=0.8,
-            evidence_tolerance=0.3,
+            sampling_efficiency=0.3,
+            evidence_tolerance=0.1,
             importance_nested_sampling=True,
+            const_efficiency_mode=False,
             resume=False,
             verbose=True,
         )
@@ -861,6 +983,8 @@ if rank == 0:  # Only one process does the analysis
     median_params = {}
     median_params["jetType"] = args.jetType
     median_params["z"] = args.redshift
+    median_params["spreading"] = int(args.spreading)
+    median_params["use_ul"] = int(args.use_ul)
     # params['logepse']=-1
     # params['loglf']=np.log10(200.0)
     for key, value in priors_uniform.items():
@@ -885,6 +1009,8 @@ if rank == 0:  # Only one process does the analysis
         params = {}
         params["jetType"] = args.jetType
         params["z"] = args.redshift
+        params["spreading"] = int(args.spreading)
+        params["use_ul"] = int(args.use_ul)
         # params['logepse']=-1
         # params['loglf']=np.log10(200.0)
         for j, value in enumerate(sample):

@@ -15,6 +15,11 @@ subtracted light curve. The white-noise level is 2 and is removed before the
 fit. Frequencies are shifted to the source frame by (1 + z). The comparison
 index is a single power law fit over the rest-frame band that every burst
 actually measures.
+
+The same light curves are then split in time. GRB 260924A is divided into the
+two GBM emission episodes and into shorter slices of each episode, and every
+burst is sliced the same way. The power-law index in a fixed rest-frame band
+is what is compared across those slices.
 """
 
 from __future__ import annotations
@@ -41,6 +46,36 @@ EMAX_KEV = 1000.0
 N_DETECTORS = 3
 LIVE_FRAC_MIN = 0.50
 BINS_PER_DECADE = 8
+
+# Rest-frame band for every time slice. The low edge sits above 1/T of the
+# shortest slice that is still fitted, and the high edge is filled in from
+# the common band once that band is known.
+EVOL_F_LOW = 0.20
+MIN_FIT_BINS = 6
+MIN_FIT_SPAN = 8.0
+TARGET_REST_SLICE = 8.0
+MIN_REST_SLICE = 6.0
+MAX_SLICES = 6
+
+# GBM Bayesian-block episodes of GRB 260924A, observer-frame seconds since
+# the trigger. The 64 ms CTIME segment starts at the trigger, so the part of
+# episode A before t = 0 is not in the Fourier transform.
+EPISODES_260924A = (
+    ("A", -8.16, 231.46),
+    ("B", 331.81, 397.34),
+)
+
+# Spectral time bins of the joint GBM/LAT/BAT/XRT light curve, observer-frame
+# seconds since the trigger. The quiescent gap between bins 5 and 6 is included.
+SPECTRAL_BINS_260924A = (
+    ("1", -11.6, 40.0),
+    ("2", 40.0, 62.3),
+    ("3", 62.3, 84.8),
+    ("4", 84.8, 178.0),
+    ("5", 178.0, 260.0),
+    ("Q", 260.0, 328.0),
+    ("6", 328.0, 390.0),
+)
 
 # Eiso is 10^52 erg, taken from high_energy_grb.csv. Redshifts are the same file.
 BURSTS = [
@@ -423,6 +458,7 @@ def fit_powerlaw(frequency, power_net, power_err):
     return {
         "alpha": alpha,
         "alpha_err": alpha_err,
+        "p0": float(10 ** intercept),
         "f0": 10 ** log_f0,
         "f_min": float(frequency[0]),
         "f_max": float(frequency[-1]),
@@ -727,6 +763,526 @@ def write_tables(results, band):
     (OUT / "pds_fits.csv").write_text("\n".join(rows) + "\n")
 
 
+def _clip_interval(summed, t_lo, t_hi):
+    """Index range of bins whose centres lie in [t_lo, t_hi]."""
+    mid = summed["mid"]
+    start = int(np.searchsorted(mid, t_lo, side="left"))
+    stop = int(np.searchsorted(mid, t_hi, side="right"))
+    stop = min(stop, len(mid))
+    if stop - start < 64:
+        return None
+    return start, stop
+
+
+def active_runs(summed, sigma=5.0, gap_s=8.0, min_duration=10.0):
+    """Contiguous stretches where the 1 s net rate exceeds `sigma`.
+
+    A gap longer than `gap_s` starts a new stretch, so a quiescent interval
+    is not folded into the power spectrum of the pulses on either side.
+    """
+    dt = summed["dt"]
+    net = summed["net_rate"]
+    noise = np.sqrt(np.maximum(summed["var_rate"], 0.0))
+    box = max(1, int(round(1.0 / dt)))
+    kernel = np.ones(box) / box
+    smooth = np.convolve(net, kernel, mode="same")
+    smooth_noise = np.maximum(np.convolve(noise, kernel, mode="same") / np.sqrt(box), 1e-6)
+    above = smooth > sigma * smooth_noise
+    idx = np.flatnonzero(above)
+    if len(idx) == 0:
+        return []
+    gap = max(1, int(round(gap_s / dt)))
+    breaks = np.where(np.diff(idx) > gap)[0]
+    starts = np.r_[idx[0], idx[breaks + 1]]
+    stops = np.r_[idx[breaks], idx[-1]]
+    runs = []
+    for start, stop in zip(starts, stops):
+        if (stop - start) * dt >= min_duration:
+            runs.append((int(start), int(stop) + 1))
+    return runs
+
+
+def _n_slices(duration, redshift):
+    """How many equal-time pieces a segment of this length can support."""
+    t_rest = duration / (1.0 + redshift)
+    n = int(np.clip(round(t_rest / TARGET_REST_SLICE), 1, MAX_SLICES))
+    while n > 1 and t_rest / n < MIN_REST_SLICE:
+        n -= 1
+    return n
+
+
+def measure_interval(summed, redshift, start, stop, band):
+    """Log-rebinned rest-frame spectrum of one time slice, and its power-law fit.
+
+    The fit is kept only when at least ``MIN_FIT_BINS`` significant bins span
+    a factor ``MIN_FIT_SPAN`` in frequency. A short or faint slice then
+    contributes no index rather than a slope fitted to two bins.
+    """
+    if stop - start < 64:
+        return None
+    try:
+        frequency, power, _ = periodogram(summed, start, stop)
+        rebinned = log_rebin(frequency, power)
+    except RuntimeError:
+        return None
+    net = rebinned["P"] - 2.0
+    f_rest = rebinned["f"] * (1.0 + redshift)
+    keep = (
+        (net > rebinned["P_err"])
+        & (rebinned["n"] >= 3)
+        & (f_rest >= band[0])
+        & (f_rest <= band[1])
+    )
+    fit = fit_powerlaw(f_rest[keep], net[keep], rebinned["P_err"][keep])
+    if fit is not None and fit["dof"] > 0 and fit["chi2"] > fit["dof"]:
+        fit["alpha_err"] *= float(np.sqrt(fit["chi2"] / fit["dof"]))
+    ok = (
+        fit is not None
+        and fit["n"] >= MIN_FIT_BINS
+        and fit["f_max"] >= MIN_FIT_SPAN * fit["f_min"]
+        and np.isfinite(fit["alpha_err"])
+    )
+    t_lo = float(summed["mid"][start])
+    t_hi = float(summed["mid"][stop - 1])
+    return {
+        "t_lo": t_lo,
+        "t_hi": t_hi,
+        "t_mid": 0.5 * (t_lo + t_hi),
+        "net_counts": float(np.sum(summed["net_rate"][start:stop]) * summed["dt"]),
+        "f_rest": f_rest,
+        "P_net": net,
+        "P_err": rebinned["P_err"],
+        "fit": fit if ok else None,
+    }
+
+
+def _segment_slices(summed, redshift, start, stop, band):
+    """Equal-time slices of one active segment.
+
+    The finest split that still leaves two thirds of the slices with a
+    usable fit is kept. Fainter bursts therefore get longer slices, and a
+    slice that never rises above the noise is left out.
+    """
+    mid = summed["mid"]
+    duration = float(mid[stop - 1] - mid[start])
+    n = _n_slices(duration, redshift)
+    kept = []
+    while n >= 1:
+        edges = np.linspace(mid[start], mid[stop - 1], n + 1)
+        indices = [int(np.searchsorted(mid, edge, side="left")) for edge in edges]
+        indices[0] = start
+        indices[-1] = stop
+        measured = []
+        for left, right in zip(indices[:-1], indices[1:]):
+            row = measure_interval(summed, redshift, left, right, band)
+            if row is not None:
+                measured.append(row)
+        n_ok = sum(row["fit"] is not None for row in measured)
+        if n == 1 or n_ok * 3 >= n * 2:
+            kept = [row for row in measured if row["fit"] is not None]
+            break
+        n -= 1
+    return kept
+
+
+def emission_segments(result):
+    """Time segments to slice. GRB 260924A uses its two GBM episodes."""
+    summed = result["summed"]
+    if result["name"] == "260924A":
+        segments = []
+        for label, t_lo, t_hi in EPISODES_260924A:
+            clipped = _clip_interval(summed, t_lo, t_hi)
+            if clipped is not None:
+                segments.append((label, clipped[0], clipped[1]))
+        return segments
+    return [(str(i + 1), start, stop) for i, (start, stop) in enumerate(active_runs(summed))]
+
+
+def time_resolved(result, band):
+    """Power-law index in successive slices of each active segment."""
+    summed = result["summed"]
+    rows = []
+    for label, start, stop in emission_segments(result):
+        for row in _segment_slices(summed, result["z"], start, stop, band):
+            row["segment"] = label
+            rows.append(row)
+    rows.sort(key=lambda row: row["t_mid"])
+    return rows
+
+
+def intervals_260924A():
+    """Episode A, the quiescent gap, and episode B, in time order."""
+    episode_a, episode_b = EPISODES_260924A
+    return (episode_a, ("Q", episode_a[2], episode_b[1]), episode_b)
+
+
+def episode_spectra(result, band):
+    """Spectra of GBM episodes A and B and of the quiescent gap between them.
+
+    The gap is kept even when no power law is significant. Its net counts are
+    small, and the plot then shows that spectrum as upper limits.
+    """
+    summed = result["summed"]
+    rows = []
+    for label, t_lo, t_hi in intervals_260924A():
+        clipped = _clip_interval(summed, t_lo, t_hi)
+        if clipped is None:
+            continue
+        row = measure_interval(summed, result["z"], clipped[0], clipped[1], band)
+        if row is None:
+            continue
+        if label != "Q" and row["fit"] is None:
+            continue
+        row["segment"] = label
+        rows.append(row)
+    return rows
+
+
+def _smooth_rate(summed, seconds=0.5):
+    box = max(1, int(round(seconds / summed["dt"])))
+    kernel = np.ones(box) / box
+    return np.convolve(summed["net_rate"], kernel, mode="same")
+
+
+def _scaled_spectrum(row, pivot):
+    """Noise-subtracted power divided by the fitted power at `pivot`."""
+    fit = row["fit"]
+    f_rest, power, err = row["f_rest"], row["P_net"], row["P_err"]
+    model_pivot = fit["p0"] * (pivot / fit["f0"]) ** (-fit["alpha"])
+    keep = (power > 0) & (f_rest >= fit["f_min"]) & (f_rest <= fit["f_max"])
+    scale = model_pivot if model_pivot > 0 else 1.0
+    return f_rest[keep], power[keep] / scale, err[keep] / scale
+
+
+def _style():
+    return {
+        "font.size": 9,
+        "axes.labelsize": 9,
+        "xtick.labelsize": 8,
+        "ytick.labelsize": 8,
+        "legend.fontsize": 8,
+        "xtick.direction": "in",
+        "ytick.direction": "in",
+        "xtick.top": True,
+        "ytick.right": True,
+        "font.family": "serif",
+        "mathtext.fontset": "dejavuserif",
+        "savefig.bbox": "tight",
+    }
+
+
+def _save(fig, path):
+    fig.savefig(path, dpi=180, bbox_inches="tight", pad_inches=0.18)
+    fig.savefig(path.with_suffix(".pdf"), bbox_inches="tight", pad_inches=0.18)
+    plt.close(fig)
+
+
+def _fmt_t(t):
+    return f"{t:.1f}".rstrip("0").rstrip(".")
+
+
+def spectral_bin_spectra(result, band):
+    """Spectra of the six spectral bins and of the quiescent gap between 5 and 6.
+
+    A bin is kept even when the power law is not significant, so every interval
+    on the light curve has a panel.
+    """
+    summed = result["summed"]
+    rows = []
+    for label, t_lo, t_hi in SPECTRAL_BINS_260924A:
+        clipped = _clip_interval(summed, t_lo, t_hi)
+        if clipped is None:
+            continue
+        row = measure_interval(summed, result["z"], clipped[0], clipped[1], band)
+        if row is None:
+            continue
+        row["segment"] = label
+        row["t_lo"] = t_lo
+        row["t_hi"] = t_hi
+        row["t_mid"] = 0.5 * (t_lo + t_hi)
+        rows.append(row)
+    return rows
+
+
+def plot_260924A_intervals(result, _rows, band, path):
+    """Light curve and power spectrum of each spectral time bin of GRB 260924A.
+
+    The six bins are the joint GBM/LAT/BAT/XRT intervals. The quiescent gap
+    between bins 5 and 6 is the panel with no power-law fit.
+    """
+    rows = spectral_bin_spectra(result, band)
+    if not rows:
+        return
+    summed = result["summed"]
+    # Seven panels: bins 1–4 on the first row, then bin 5, the gap and bin 6.
+    ncols = 4 if len(rows) > 6 else (3 if len(rows) > 3 else len(rows))
+    nrows = int(np.ceil(len(rows) / ncols))
+    pivot = float(np.sqrt(band[0] * band[1]))
+    fitted_powers = [_pivot_power(row["fit"], pivot) for row in rows if row["fit"] is not None]
+    gap_scale = float(np.exp(np.mean(np.log(fitted_powers)))) if fitted_powers else 1.0
+    cmap = plt.get_cmap("plasma")
+    t_mid = np.array([row["t_mid"] for row in rows])
+    span = max(float(t_mid.max() - t_mid.min()), 1.0)
+    colors = [cmap(0.12 + 0.76 * (t - t_mid.min()) / span) for t in t_mid]
+    with plt.rc_context(_style()):
+        fig = plt.figure(figsize=(2.55 * ncols, 2.05 * nrows + 2.05))
+        grid = fig.add_gridspec(
+            nrows + 1, ncols, height_ratios=[1.05] + [1.0] * nrows,
+            hspace=0.32, wspace=0.18 if ncols > 3 else 0.06,
+        )
+        ax_lc = fig.add_subplot(grid[0, :])
+        time = summed["mid"]
+        smooth = _smooth_rate(summed, 1.0)
+        show = (time > -20.0) & (time < 450.0)
+        ax_lc.plot(time[show], smooth[show], color="0.25", lw=0.7)
+        for row, color in zip(rows, colors):
+            ax_lc.axvspan(row["t_lo"], row["t_hi"], color=color, alpha=0.35, lw=0)
+        peak = float(np.max(smooth[show]))
+        ax_lc.set_ylim(-0.04 * peak, 1.28 * peak)
+        label_at = ax_lc.get_xaxis_transform()
+        for row, color in zip(rows, colors):
+            name = "Q" if row["segment"] == "Q" else row["segment"]
+            red, green, blue = matplotlib.colors.to_rgb(color)
+            ax_lc.text(
+                row["t_mid"], 0.97, name,
+                transform=label_at, ha="center", va="top", fontsize=8,
+                color=(0.55 * red, 0.55 * green, 0.55 * blue),
+            )
+        ax_lc.set_xlim(-20.0, 420.0)
+        ax_lc.set_xlabel("Time since GBM trigger (s)")
+        ax_lc.set_ylabel("counts s$^{-1}$")
+        ax_lc.set_title("GRB 260924A")
+        axes = []
+        for i in range(nrows * ncols):
+            ax = fig.add_subplot(grid[1 + i // ncols, i % ncols], sharex=axes[0] if axes else None, sharey=axes[0] if axes else None)
+            axes.append(ax)
+            if i >= len(rows):
+                ax.set_visible(False)
+                continue
+            row, color = rows[i], colors[i]
+            fit = row["fit"]
+            name = "Quiescent" if row["segment"] == "Q" else f"Bin {row['segment']}"
+            span = f"{_fmt_t(row['t_lo'])}–{_fmt_t(row['t_hi'])} s"
+            if fit is None:
+                _plot_quiescent_spectrum(ax, row, band, gap_scale, color, ms=2.4)
+                caption = f"{name}\n{span}\nno significant power"
+            else:
+                freq, power, err = _scaled_spectrum(row, pivot)
+                ax.errorbar(freq, power, yerr=err, fmt="o", ms=2.4, lw=0.6, color=color)
+                grid_f = np.logspace(np.log10(fit["f_min"]), np.log10(fit["f_max"]), 40)
+                ax.plot(grid_f, (grid_f / pivot) ** (-fit["alpha"]), color=color, lw=1.2)
+                caption = (
+                    f"{name}\n{span}\n"
+                    + rf"$\alpha={fit['alpha']:.2f}\pm{fit['alpha_err']:.2f}$"
+                )
+            ax.text(
+                0.96, 0.95, caption,
+                transform=ax.transAxes, ha="right", va="top", fontsize=8, color=color,
+            )
+            ax.set_xscale("log")
+            ax.set_yscale("log")
+            ax.tick_params(labelleft=(i % ncols == 0), labelbottom=(i // ncols == nrows - 1))
+            if i // ncols == nrows - 1:
+                ax.set_xlabel("Rest-frame frequency (Hz)")
+            if i % ncols == 0:
+                ax.set_ylabel(r"$P/P_{\rm pivot}$")
+            ax.grid(True, which="both", ls=":", lw=0.4, alpha=0.7)
+        axes[0].set_xlim(band[0] / 1.5, band[1] * 1.4)
+        fig.align_ylabels()
+        _save(fig, path)
+
+
+def _pivot_power(fit, pivot):
+    """Fitted noise-subtracted power at `pivot`."""
+    return fit["p0"] * (pivot / fit["f0"]) ** (-fit["alpha"])
+
+
+def _plot_quiescent_spectrum(ax, row, band, scale, color, ms=3.0):
+    """Gap spectrum in the same units as the episodes.
+
+    Bins above the noise are points. Every other bin is a 1-sigma upper
+    limit, because the noise-subtracted power is consistent with zero.
+    """
+    frequency, power, err = row["f_rest"], row["P_net"], row["P_err"]
+    shown = (
+        (frequency >= band[0]) & (frequency <= band[1])
+        & np.isfinite(power) & np.isfinite(err) & (err > 0)
+    )
+    detect = shown & (power > err)
+    limit = shown & ~detect
+    label = f"Quiescent: {row['t_lo']:.0f}–{row['t_hi']:.0f} s\nno significant power"
+    labelled = False
+    if np.any(limit):
+        upper = (np.maximum(power[limit], 0.0) + err[limit]) / scale
+        ax.errorbar(
+            frequency[limit], upper, yerr=0.28 * upper, uplims=True, fmt="none",
+            elinewidth=0.8, color=color, label=label, zorder=3,
+        )
+        labelled = True
+    if np.any(detect):
+        y = power[detect] / scale
+        yerr = err[detect] / scale
+        lower = np.minimum(yerr, 0.75 * y)
+        ax.errorbar(
+            frequency[detect], y, yerr=np.vstack([lower, yerr]),
+            fmt="o", ms=ms, lw=0.7, color=color, label=None if labelled else label, zorder=4,
+        )
+
+
+def plot_260924A_episodes(result, rows, band, path):
+    """Power spectra of GBM episodes A and B, and of the quiescent gap."""
+    if sum(row["segment"] in ("A", "B") and row["fit"] is not None for row in rows) < 2:
+        return
+    summed = result["summed"]
+    colors = {"A": COLORS["260924A"], "B": "#0072B2", "Q": "#D55E00"}
+    names = {"A": "Episode A", "B": "Episode B", "Q": "Quiescent"}
+    pivot = float(np.sqrt(band[0] * band[1]))
+    fitted_powers = [_pivot_power(row["fit"], pivot) for row in rows if row["fit"] is not None]
+    # The gap has no power-law amplitude. Divide it by the episodes' power at
+    # the pivot so its limits sit on the same scale as the two fitted spectra.
+    gap_scale = float(np.exp(np.mean(np.log(fitted_powers))))
+    with plt.rc_context(_style()):
+        fig, (ax_lc, ax) = plt.subplots(
+            2, 1, figsize=(6.4, 6.4), gridspec_kw={"height_ratios": [1.0, 1.45]},
+        )
+        time = summed["mid"]
+        smooth = _smooth_rate(summed, 1.0)
+        show = (time > -20.0) & (time < 450.0)
+        ax_lc.plot(time[show], smooth[show], color="0.25", lw=0.8)
+        for row in rows:
+            color = colors[row["segment"]]
+            ax_lc.axvspan(row["t_lo"], row["t_hi"], color=color, alpha=0.18, lw=0)
+            fit = row["fit"]
+            if fit is None:
+                _plot_quiescent_spectrum(ax, row, band, gap_scale, color)
+                continue
+            freq, power, err = _scaled_spectrum(row, pivot)
+            label = (
+                f"{names[row['segment']]}: {row['t_lo']:.0f}–{row['t_hi']:.0f} s\n"
+                + rf"$\alpha={fit['alpha']:.2f}\pm{fit['alpha_err']:.2f}$"
+            )
+            ax.errorbar(freq, power, yerr=err, fmt="o", ms=3.0, lw=0.7, color=color, label=label, zorder=3)
+            grid_f = np.logspace(np.log10(fit["f_min"]), np.log10(fit["f_max"]), 40)
+            ax.plot(grid_f, (grid_f / pivot) ** (-fit["alpha"]), color=color, lw=1.3, zorder=2)
+        peak = float(np.max(smooth[show]))
+        ax_lc.set_ylim(-0.04 * peak, 1.32 * peak)
+        label_at = ax_lc.get_xaxis_transform()
+        for row in rows:
+            ax_lc.text(
+                row["t_mid"], 0.97, names[row["segment"]],
+                transform=label_at, ha="center", va="top", fontsize=8, color=colors[row["segment"]],
+            )
+        ax_lc.set_xlim(-15.0, 430.0)
+        ax_lc.set_xlabel("Time since GBM trigger (s)")
+        ax_lc.set_ylabel("counts s$^{-1}$")
+        ax_lc.set_title("GRB 260924A")
+        guide = np.logspace(np.log10(band[0] / 1.3), np.log10(band[1] * 1.3), 20)
+        ax.plot(guide, (guide / pivot) ** (-5.0 / 3.0), color="0.55", ls="--", lw=0.8, label=r"$\alpha=5/3$", zorder=1)
+        ax.set_xscale("log")
+        ax.set_yscale("log")
+        ax.set_xlim(band[0] / 1.5, band[1] * 1.4)
+        ax.set_xlabel("Rest-frame frequency (Hz)")
+        ax.set_ylabel("Power, scaled to 1 at the pivot")
+        ax.legend(frameon=False, loc="upper right", handlelength=1.4)
+        ax.grid(True, which="both", ls=":", lw=0.4, alpha=0.7)
+        fig.tight_layout()
+        _save(fig, path)
+
+
+def plot_index_evolution(results, resolved, _episodes, band, path):
+    """Power-law index against time for GRB 260924A and the energetic sample."""
+    with plt.rc_context(_style()):
+        fig, axes = plt.subplots(3, 2, figsize=(8.6, 8.4), sharey=True)
+        alphas = [
+            row["fit"]["alpha"] + sign * row["fit"]["alpha_err"]
+            for rows in resolved.values()
+            for row in rows
+            for sign in (-1.0, 1.0)
+        ]
+        if not alphas:
+            plt.close(fig)
+            return
+        low = min(0.3, min(alphas) - 0.15)
+        high = max(alphas) + 0.25
+        for ax, result in zip(axes.ravel(), results):
+            rows = resolved[result["name"]]
+            summed = result["summed"]
+            time = summed["mid"]
+            smooth = _smooth_rate(summed, 1.0)
+            if rows:
+                t0 = min(row["t_lo"] for row in rows)
+                t1 = max(row["t_hi"] for row in rows)
+            else:
+                start, stop = result["window"]
+                t0, t1 = float(time[start]), float(time[stop - 1])
+            pad = max(5.0, 0.08 * (t1 - t0))
+            show = (time >= t0 - pad) & (time <= t1 + pad)
+            twin = ax.twinx()
+            twin.plot(time[show], smooth[show], color=COLORS[result["name"]], lw=0.7, alpha=0.28)
+            twin.set_ylim(bottom=min(0.0, float(np.min(smooth[show]))))
+            twin.tick_params(labelsize=7)
+            if ax in axes[:, -1]:
+                twin.set_ylabel("counts s$^{-1}$", fontsize=8)
+            else:
+                twin.set_yticklabels([])
+            full = measure_interval(summed, result["z"], result["window"][0], result["window"][1], band)
+            if full is not None and full["fit"] is not None:
+                ax.axhline(full["fit"]["alpha"], color="0.45", ls="--", lw=0.8, zorder=1)
+            if rows:
+                t = np.array([row["t_mid"] for row in rows])
+                y = np.array([row["fit"]["alpha"] for row in rows])
+                yerr = np.array([row["fit"]["alpha_err"] for row in rows])
+                xerr = np.array([(row["t_hi"] - row["t_lo"]) / 2.0 for row in rows])
+                ax.errorbar(
+                    t, y, yerr=yerr, xerr=xerr, fmt="o", ms=4.5, lw=0.9, capsize=2,
+                    color=COLORS[result["name"]], zorder=3,
+                )
+            ax.set_xlim(t0 - pad, t1 + pad)
+            ax.set_ylim(low, high)
+            ax.set_title(f"GRB {result['name']}   z = {result['z']:.2f}", fontsize=9, loc="left")
+            ax.grid(True, ls=":", lw=0.4, alpha=0.7)
+        for ax in axes[-1, :]:
+            ax.set_xlabel("Time since GBM trigger (s)")
+        for ax in axes[:, 0]:
+            ax.set_ylabel(r"Power-law index $\alpha$")
+        axes[0, 0].plot([], [], color="0.45", ls="--", lw=0.8, label="Whole emission window")
+        axes[0, 0].legend(frameon=False, fontsize=7, loc="lower left")
+        fig.tight_layout()
+        _save(fig, path)
+
+
+def write_time_resolved(results, resolved, episodes, band, full_fits):
+    lines = [
+        "burst,kind,segment,t_lo_s,t_hi_s,t_mid_s,alpha,alpha_err,chi2,dof,n_bins,"
+        "f_min_Hz,f_max_Hz,net_counts,fit_band_lo_Hz,fit_band_hi_Hz"
+    ]
+
+    def add(name, kind, segment, row):
+        fit = row["fit"]
+        if fit is None:
+            return
+        lines.append(",".join([
+            name, kind, segment,
+            f"{row['t_lo']:.3f}", f"{row['t_hi']:.3f}", f"{row['t_mid']:.3f}",
+            f"{fit['alpha']:.4f}", f"{fit['alpha_err']:.4f}",
+            f"{fit['chi2']:.2f}", str(fit["dof"]), str(fit["n"]),
+            f"{fit['f_min']:.4f}", f"{fit['f_max']:.4f}",
+            f"{row['net_counts']:.1f}",
+            f"{band[0]:.4f}", f"{band[1]:.4f}",
+        ]))
+
+    for result in results:
+        full = full_fits.get(result["name"])
+        if full is not None:
+            add(result["name"], "window", "all", full)
+        for row in resolved[result["name"]]:
+            add(result["name"], "slice", row["segment"], row)
+    for row in episodes:
+        kind = "quiescent" if row["segment"] == "Q" else "episode"
+        add("260924A", kind, row["segment"], row)
+    (OUT / "pds_time_resolved.csv").write_text("\n".join(lines) + "\n")
+
+
 def self_test():
     """Poisson noise must sit at Leahy power 2, and a f^-1.7 series must fit near 1.7."""
     rng = np.random.default_rng(7)
@@ -803,6 +1359,43 @@ def main():
     plot_spectra(results, band, OUT / "pds_comparison.png")
     plot_lightcurves(results, OUT / "lightcurves.png")
     write_tables(results, band)
+
+    evol_band = (EVOL_F_LOW, band[1])
+    print(f"Time-resolved rest-frame band: {evol_band[0]:.3f}–{evol_band[1]:.3f} Hz")
+    resolved = {}
+    full_fits = {}
+    for result in results:
+        resolved[result["name"]] = time_resolved(result, evol_band)
+        full_fits[result["name"]] = measure_interval(
+            result["summed"], result["z"], result["window"][0], result["window"][1], evol_band,
+        )
+        print(f"  GRB {result['name']}: {len(resolved[result['name']])} time slices")
+        for row in resolved[result["name"]]:
+            fit = row["fit"]
+            print(
+                f"    {row['t_lo']:.1f}–{row['t_hi']:.1f} s  "
+                f"α={fit['alpha']:.2f} ± {fit['alpha_err']:.2f}  "
+                f"net counts {row['net_counts']:.0f}"
+            )
+    target = next(result for result in results if result["name"] == "260924A")
+    episodes = episode_spectra(target, evol_band)
+    for row in episodes:
+        fit = row["fit"]
+        name = "Quiescent" if row["segment"] == "Q" else f"Episode {row['segment']}"
+        if fit is None:
+            print(
+                f"  {name}: {row['t_lo']:.1f}–{row['t_hi']:.1f} s  "
+                f"no significant power law  net counts {row['net_counts']:.0f}"
+            )
+        else:
+            print(
+                f"  {name}: {row['t_lo']:.1f}–{row['t_hi']:.1f} s  "
+                f"α={fit['alpha']:.2f} ± {fit['alpha_err']:.2f}"
+            )
+    plot_260924A_intervals(target, resolved["260924A"], evol_band, OUT / "pds_260924A_intervals.png")
+    plot_260924A_episodes(target, episodes, evol_band, OUT / "pds_260924A_episodes.png")
+    plot_index_evolution(results, resolved, episodes, evol_band, OUT / "pds_index_evolution.png")
+    write_time_resolved(results, resolved, episodes, evol_band, full_fits)
     print(f"Wrote {OUT}")
 
 
