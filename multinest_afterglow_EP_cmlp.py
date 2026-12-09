@@ -54,7 +54,11 @@ from afterglow_plot import (
     residual_plot,
     spectrum_plot,
 )
-from print_params import format_parameters_table, format_dict_table
+from print_params import (
+    analyze_parameter_constraints,
+    format_dict_table,
+    format_parameters_table,
+)
 from priors import priors_map, priors_generic
 from lc_plot_settings import lc_plot_settings_default, lc_plot_settings_map
 
@@ -1010,7 +1014,9 @@ if rank == 0:  # Only one process does the analysis
 
     # corner plot
     logger.info("Making corner plot")
-    flat_samples = analyzer.get_equal_weighted_posterior()[:, :-1]
+    equal_weighted = analyzer.get_equal_weighted_posterior()
+    flat_samples = equal_weighted[:, :-1]
+    sample_lnL = equal_weighted[:, -1]
     medians = np.median(flat_samples, axis=0)
 
     covariance = np.cov(flat_samples, rowvar=False)
@@ -1088,8 +1094,17 @@ if rank == 0:  # Only one process does the analysis
     rel_sigma_params = {}
     for i, value in enumerate(relative_sigma):
         rel_sigma_params[param_names[i]] = value
+    constraint_info = analyze_parameter_constraints(
+        flat_samples, sample_lnL, param_names, priors_uniform
+    )
     logger.info(
-        f"Inferred parameters: \n{format_parameters_table(median_params, rel_sigma_params, priors_uniform)}"
+        "Inferred parameters:\n%s",
+        format_parameters_table(
+            median_params,
+            rel_sigma_params,
+            priors_uniform,
+            constraint_info=constraint_info,
+        ),
     )
 
     sig3_params = []

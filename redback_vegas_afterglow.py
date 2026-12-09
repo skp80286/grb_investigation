@@ -59,7 +59,11 @@ from afterglow_plot import (
     spectrum_plot,
 )
 from lc_plot_settings import lc_plot_settings_default, lc_plot_settings_map
-from print_params import format_dict_table, format_parameters_table
+from print_params import (
+    analyze_parameter_constraints,
+    format_dict_table,
+    format_parameters_table,
+)
 from priors import priors_generic, priors_map
 
 logger = logging.getLogger(__name__)
@@ -927,9 +931,22 @@ def main(argv=None):
         args.use_ul,
     )
     rel_sigma_params = {name: float(value) for name, value in zip(search, rel_sigma)}
+    posterior_samples = result.posterior[search].to_numpy(dtype=float)
+    if "log_likelihood" in result.posterior.columns:
+        posterior_lnL = result.posterior["log_likelihood"].to_numpy(dtype=float)
+        constraint_info = analyze_parameter_constraints(
+            posterior_samples, posterior_lnL, search, priors_uniform
+        )
+    else:
+        constraint_info = None
     logger.info(
         "Inferred parameters:\n%s",
-        format_parameters_table(median_physical, rel_sigma_params, priors_uniform),
+        format_parameters_table(
+            median_physical,
+            rel_sigma_params,
+            priors_uniform,
+            constraint_info=constraint_info,
+        ),
     )
     best_values = [float(best_row[name]) for name in search]
     best_physical = assemble_params(
