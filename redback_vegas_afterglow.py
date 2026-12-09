@@ -88,6 +88,7 @@ PARAM_LATEX = {
     "k_m": r"$k_m$",
     "A_V": r"$A_{V,\mathrm{host}}$",
     "logFhost": r"$\log_{10}(F_{\mathrm{host}}/\mathrm{mJy})$",
+    "logsigsys": r"$\log_{10}(\sigma_{\mathrm{sys}})$",
 }
 
 

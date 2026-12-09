@@ -79,6 +79,7 @@ def params_for_jetsimpy_model(params):
     p["ssc"] = int(args.ssc)
     p["kn"] = int(args.kn)
     p["use_ul"] = int(args.use_ul)
+    p.pop("logsigsys", None)
 
     if args.use_ksi:
         if "logksi" in p:
@@ -453,6 +454,10 @@ def log_likelihood_redback(cube, ndim, nparams):
 
         ln L = -1/2 (residual / sigma)^2 - 1/2 ln(2 pi sigma^2)
 
+    With ``--fit_sigma_sys``, the detection sigma becomes
+    sqrt(FluxErrs^2 + (sigma_sys * F)^2), with sigma_sys = 10**logsigsys a
+    fractional systematic shared by all detections.
+
     Upper limits follow ``GaussianLikelihoodWithUpperLimits``, with sigma the
     row's FluxErrs. Rows whose FluxErrs is a placeholder fall back to the
     redback default of a 3-sigma limit, sigma = F_lim / 3. Then
@@ -484,6 +489,8 @@ def log_likelihood_redback(cube, ndim, nparams):
     if np.any(det):
         residual = obs_flux[det] - model_flux[det]
         sigma = obs_flux_err[det]
+        if "logsigsys" in params:
+            sigma = np.hypot(sigma, 10.0 ** params["logsigsys"] * obs_flux[det])
         detection_ll = np.sum(
             -((residual / sigma) ** 2) / 2 - np.log(2 * np.pi * sigma**2) / 2
         )
@@ -688,7 +695,29 @@ parser.add_argument(
     action="store_true",
     help="Floor each flux error at 10%% of its flux; leave larger errors unchanged.",
 )
+parser.add_argument(
+    "--fit_sigma_sys",
+    action="store_true",
+    help=(
+        "Fit a fractional systematic error logsigsys = log10(sigma_sys), added in "
+        "quadrature to every detection's FluxErrs (after the --overweight_errors "
+        "floor, if set). Prefer without --overweight_errors so the floor is fitted "
+        "rather than fixed. Upper limits are unchanged."
+    ),
+)
+parser.add_argument(
+    "--sigma_sys_range",
+    type=float,
+    nargs=2,
+    default=[-3.0, -0.5],
+    metavar=("LOW", "HIGH"),
+    help="Uniform prior bounds on logsigsys (default: -3.0 -0.5, i.e. 0.1%%–32%%).",
+)
 args = parser.parse_args()
+if args.fit_sigma_sys:
+    low, high = args.sigma_sys_range
+    if not (low < high):
+        parser.error("--sigma_sys_range requires LOW < HIGH")
 set_afterglow_library(args.library)
 
 np.random.seed(12)
@@ -804,6 +833,12 @@ else:
     priors_uniform.pop("logksi", None)
     priors_uniform.pop("ksi", None)
 
+if args.fit_sigma_sys:
+    low, high = args.sigma_sys_range
+    priors_uniform["logsigsys"] = {"low": low, "high": high}
+else:
+    priors_uniform.pop("logsigsys", None)
+
 if args.jetType != "powerlaw":
     priors_uniform["s"]["low"] = 0
     priors_uniform["s"]["high"] = 0
@@ -832,6 +867,7 @@ param_names_math = {
     "k_m": r"$k_m$",
     "A_V": r"$A_{V,\mathrm{host}}$",
     "logFhost": r"$\log_{10}(F_{\mathrm{host}}/\mathrm{mJy})$",
+    "logsigsys": r"$\log_{10}(\sigma_{\mathrm{sys}})$",
 }
 param_names_display = [param_names_math[p] for p in param_names]
 # param_names_greeks = [r"$\log_{10}(E_{K,iso})", r"$\log_{10}(\epsilon_{B})$",  r"$\log_{10}(\epsilon_{e})$", r"$\log_{10}(n0)$", r"$\theta_{c}$", r"$\theta_{v}$", r"$\Gamma_0$"]
@@ -856,6 +892,20 @@ if not args.post_process_only and not args.plot_only:
             "Host extinction on (Pei 1992 SMC). A_V prior: %s",
             priors_uniform["A_V"],
         )
+    if args.fit_sigma_sys:
+        low, high = args.sigma_sys_range
+        logger.info(
+            "Fitting fractional systematic logsigsys in [%.3f, %.3f] "
+            "(sigma_sys = 10^logsigsys, added in quadrature to detection FluxErrs)",
+            low,
+            high,
+        )
+        if args.overweight_errors:
+            logger.warning(
+                "--fit_sigma_sys with --overweight_errors: the 10%% floor is applied "
+                "first, then sigma_sys is added in quadrature. Prefer omitting "
+                "--overweight_errors so the systematic is fully free."
+            )
 
     (
         obs_time,
