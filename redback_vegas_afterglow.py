@@ -358,7 +358,18 @@ def priors_to_bilby(priors_uniform):
     return prior
 
 
-def prepare_priors(prior_name, jet_type, use_ksi):
+def prepare_priors(
+    prior_name,
+    jet_type,
+    use_ksi,
+    *,
+    fit_host_extinction=False,
+    A_V_range=(0.0, 2.0),
+    fit_host_flux=False,
+    logFhost_range=(-5.0, -2.0),
+    fit_sigma_sys=False,
+    sigma_sys_range=(-3.0, -0.5),
+):
     if prior_name not in priors_map:
         logger.warning("Unknown prior set %r; using generic.", prior_name)
     priors_uniform = copy.deepcopy(priors_map.get(prior_name, priors_generic))
@@ -368,6 +379,21 @@ def prepare_priors(prior_name, jet_type, use_ksi):
     else:
         priors_uniform.pop("logksi", None)
         priors_uniform.pop("ksi", None)
+    if fit_sigma_sys:
+        low, high = sigma_sys_range
+        priors_uniform["logsigsys"] = {"low": low, "high": high}
+    else:
+        priors_uniform.pop("logsigsys", None)
+    if fit_host_extinction:
+        low, high = A_V_range
+        priors_uniform["A_V"] = {"low": low, "high": high}
+    else:
+        priors_uniform.pop("A_V", None)
+    if fit_host_flux:
+        low, high = logFhost_range
+        priors_uniform["logFhost"] = {"low": low, "high": high}
+    else:
+        priors_uniform.pop("logFhost", None)
     if jet_type != "powerlaw" and "s" in priors_uniform:
         priors_uniform["s"]["low"] = 0
         priors_uniform["s"]["high"] = 0
@@ -691,7 +717,68 @@ def parse_args(argv=None):
         action="store_true",
         help="Floor each flux error at 10%% of its flux.",
     )
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--fit_sigma_sys",
+        action="store_true",
+        help=(
+            "Fit fractional systematic logsigsys = log10(sigma_sys), added in "
+            "quadrature to detection FluxErrs."
+        ),
+    )
+    parser.add_argument(
+        "--sigma_sys_range",
+        type=float,
+        nargs=2,
+        default=[-3.0, -0.5],
+        metavar=("LOW", "HIGH"),
+        help="Uniform prior bounds on logsigsys (default: -3.0 -0.5).",
+    )
+    parser.add_argument(
+        "--fit_host_extinction",
+        action="store_true",
+        help=(
+            "Fit host-galaxy A_V (Pei 1992 SMC). Without this flag A_V is "
+            "removed from the prior set."
+        ),
+    )
+    parser.add_argument(
+        "--A_V_range",
+        type=float,
+        nargs=2,
+        default=[0.0, 2.0],
+        metavar=("LOW", "HIGH"),
+        help="Uniform prior bounds on A_V when --fit_host_extinction is set (default: 0 2).",
+    )
+    parser.add_argument(
+        "--fit_host_flux",
+        action="store_true",
+        help=(
+            "Fit constant optical host flux logFhost. Without this flag "
+            "logFhost is removed from the prior set."
+        ),
+    )
+    parser.add_argument(
+        "--logFhost_range",
+        type=float,
+        nargs=2,
+        default=[-5.0, -2.0],
+        metavar=("LOW", "HIGH"),
+        help="Uniform prior bounds on logFhost when --fit_host_flux is set (default: -5 -2).",
+    )
+    args = parser.parse_args(argv)
+
+    def _require_ordered_range(flag_name, bounds):
+        low, high = bounds
+        if not (low < high):
+            parser.error(f"{flag_name} requires LOW < HIGH (got {low} {high})")
+
+    if args.fit_sigma_sys:
+        _require_ordered_range("--sigma_sys_range", args.sigma_sys_range)
+    if args.fit_host_extinction:
+        _require_ordered_range("--A_V_range", args.A_V_range)
+    if args.fit_host_flux:
+        _require_ordered_range("--logFhost_range", args.logFhost_range)
+    return args
 
 
 def run_pymultinest(
@@ -776,7 +863,17 @@ def main(argv=None):
         draw_figures(basedir, load_plot_data(plot_data_path), args, lc_plot_settings)
         return
 
-    priors_uniform = prepare_priors(args.priors, args.jetType, args.use_ksi)
+    priors_uniform = prepare_priors(
+        args.priors,
+        args.jetType,
+        args.use_ksi,
+        fit_host_extinction=args.fit_host_extinction,
+        A_V_range=args.A_V_range,
+        fit_host_flux=args.fit_host_flux,
+        logFhost_range=args.logFhost_range,
+        fit_sigma_sys=args.fit_sigma_sys,
+        sigma_sys_range=args.sigma_sys_range,
+    )
     bilby_priors = priors_to_bilby(priors_uniform)
     fixed = fixed_values(priors_uniform)
     band_weights = {"X-ray": 3, "radio": 3, "i": 2}
@@ -796,10 +893,24 @@ def main(argv=None):
         logger.info("Priors:")
         for key, value in priors_uniform.items():
             logger.info("%s: %s", key, value)
-        if "A_V" in priors_uniform:
+        if args.fit_host_extinction:
             logger.info(
-                "Host extinction on (Pei 1992 SMC). A_V prior: %s",
-                priors_uniform["A_V"],
+                "Fitting host extinction A_V in [%.3f, %.3f] (Pei 1992 SMC)",
+                *args.A_V_range,
+            )
+        else:
+            logger.info("Host extinction off (no A_V in prior)")
+        if args.fit_host_flux:
+            logger.info(
+                "Fitting optical host flux logFhost in [%.3f, %.3f]",
+                *args.logFhost_range,
+            )
+        else:
+            logger.info("Optical host flux off (no logFhost in prior)")
+        if args.fit_sigma_sys:
+            logger.info(
+                "Fitting fractional systematic logsigsys in [%.3f, %.3f]",
+                *args.sigma_sys_range,
             )
 
         obs_time_s, obs_nu, obs_flux, obs_flux_err, bands, detections, weights = (

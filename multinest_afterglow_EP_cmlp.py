@@ -717,11 +717,59 @@ parser.add_argument(
     metavar=("LOW", "HIGH"),
     help="Uniform prior bounds on logsigsys (default: -3.0 -0.5, i.e. 0.1%%–32%%).",
 )
+parser.add_argument(
+    "--fit_host_extinction",
+    action="store_true",
+    help=(
+        "Fit host-galaxy V-band extinction A_V (Pei 1992 SMC). Without this flag "
+        "A_V is removed from the prior set (no host extinction). Overrides any "
+        "A_V entry in the named prior set."
+    ),
+)
+parser.add_argument(
+    "--A_V_range",
+    type=float,
+    nargs=2,
+    default=[0.0, 2.0],
+    metavar=("LOW", "HIGH"),
+    help="Uniform prior bounds on A_V when --fit_host_extinction is set (default: 0 2).",
+)
+parser.add_argument(
+    "--fit_host_flux",
+    action="store_true",
+    help=(
+        "Fit a constant optical host flux logFhost = log10(Fhost/mJy), added in "
+        "the optical frequency window after host extinction. Without this flag "
+        "logFhost is removed from the prior set. Overrides any logFhost entry in "
+        "the named prior set."
+    ),
+)
+parser.add_argument(
+    "--logFhost_range",
+    type=float,
+    nargs=2,
+    default=[-5.0, -2.0],
+    metavar=("LOW", "HIGH"),
+    help=(
+        "Uniform prior bounds on logFhost when --fit_host_flux is set "
+        "(default: -5 -2, i.e. 0.01–10 uJy)."
+    ),
+)
 args = parser.parse_args()
-if args.fit_sigma_sys:
-    low, high = args.sigma_sys_range
+
+
+def _require_ordered_range(flag_name, bounds):
+    low, high = bounds
     if not (low < high):
-        parser.error("--sigma_sys_range requires LOW < HIGH")
+        parser.error(f"{flag_name} requires LOW < HIGH (got {low} {high})")
+
+
+if args.fit_sigma_sys:
+    _require_ordered_range("--sigma_sys_range", args.sigma_sys_range)
+if args.fit_host_extinction:
+    _require_ordered_range("--A_V_range", args.A_V_range)
+if args.fit_host_flux:
+    _require_ordered_range("--logFhost_range", args.logFhost_range)
 set_afterglow_library(args.library)
 
 np.random.seed(12)
@@ -843,6 +891,18 @@ if args.fit_sigma_sys:
 else:
     priors_uniform.pop("logsigsys", None)
 
+if args.fit_host_extinction:
+    low, high = args.A_V_range
+    priors_uniform["A_V"] = {"low": low, "high": high}
+else:
+    priors_uniform.pop("A_V", None)
+
+if args.fit_host_flux:
+    low, high = args.logFhost_range
+    priors_uniform["logFhost"] = {"low": low, "high": high}
+else:
+    priors_uniform.pop("logFhost", None)
+
 if args.jetType != "powerlaw":
     priors_uniform["s"]["low"] = 0
     priors_uniform["s"]["high"] = 0
@@ -891,11 +951,25 @@ if not args.post_process_only and not args.plot_only:
     for key, value in priors_uniform.items():
         logger.info(f"{key}: {value}")
     logger.info(f"###########################")
-    if "A_V" in priors_uniform:
+    if args.fit_host_extinction:
+        low, high = args.A_V_range
         logger.info(
-            "Host extinction on (Pei 1992 SMC). A_V prior: %s",
-            priors_uniform["A_V"],
+            "Fitting host extinction A_V in [%.3f, %.3f] (Pei 1992 SMC)",
+            low,
+            high,
         )
+    else:
+        logger.info("Host extinction off (no A_V in prior)")
+    if args.fit_host_flux:
+        low, high = args.logFhost_range
+        logger.info(
+            "Fitting optical host flux logFhost in [%.3f, %.3f] "
+            "(Fhost = 10^logFhost mJy)",
+            low,
+            high,
+        )
+    else:
+        logger.info("Optical host flux off (no logFhost in prior)")
     if args.fit_sigma_sys:
         low, high = args.sigma_sys_range
         logger.info(
