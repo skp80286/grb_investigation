@@ -719,6 +719,53 @@ priors_GRB260924A_onaxis_p22_LATlf = {
     "loglf": {"low": 2.78, "high": 3.5},
 }
 
+# Power-law jet, pure ISM: s fixed at 4, no wind (A=0), no k_m.
+# Matches the powerlaw_onaxis_p22 solution which piled at s~4 and k_m~0.
+priors_GRB260924A_pl_ISM_s4 = {
+    "loge0": {"low": 55.0, "high": 57.0},
+    "logn0": {"low": -5.0, "high": 1.0},
+    "logthc": {"low": -3.0, "high": -0.2},
+    "logthv": {"low": -4.0, "high": -1.5},
+    "p": {"low": 2.2, "high": 3.0},
+    "s": {"low": 4.0, "high": 4.0},
+    "loglf": {"low": 2.0, "high": 3.2},
+    "A": {"low": 0.0, "high": 0.0},
+    "logksi": {"low": -2.0, "high": 0.0},
+    "A_V": {"low": 0.0, "high": 0.0},
+    "logepsb": {"low": -5.0, "high": -1.0},
+    "logepse": {"low": -2.5, "high": -0.4},
+}
+
+# Top-hat wind with logksi up to +1 (theta_v up to 10*theta_c) to test
+# whether the data prefer the jet-edge viewing angle or go off-axis.
+priors_GRB260924A_tophat_xi1 = {
+    **{k: dict(v) for k, v in priors_GRB260924A_onaxis_p22.items()},
+    "logksi": {"low": -2.0, "high": 1.0},
+}
+
+# Top-hat + pure ISM, same viewing prior as tophat_xi1 (logksi to +1) so
+# TH-Wind vs TH-ISM isolates the medium.
+priors_GRB260924A_tophat_ISM_xi1 = {
+    **{k: dict(v) for k, v in priors_GRB260924A_pl_ISM_s4.items()},
+    "s": {"low": 0.0, "high": 0.0},
+    "logksi": {"low": -2.0, "high": 1.0},
+}
+
+# Gaussian + pure ISM; logksi to +1 matches the top-hat viewing prior
+# for equal-prior model comparison.
+priors_GRB260924A_gaussian_ISM = {
+    **{k: dict(v) for k, v in priors_GRB260924A_pl_ISM_s4.items()},
+    "s": {"low": 0.0, "high": 0.0},
+    "logksi": {"low": -2.0, "high": 1.0},
+}
+
+# Power-law ISM s=4 with the same logksi prior as the top-hat / Gaussian runs.
+priors_GRB260924A_pl_ISM_s4_xi1 = {
+    **{k: dict(v) for k, v in priors_GRB260924A_pl_ISM_s4.items()},
+    "logksi": {"low": -2.0, "high": 1.0},
+}
+
+
 priors_GRB260924A_fixe1 = {
     # Isotropic equivalent energy [erg] — wide range to accommodate various energies
     "loge0": {"low": 55.0, "high": 57.0},
@@ -1045,6 +1092,11 @@ priors_map = {
     "GRB260924A_onaxis_LATlf": priors_GRB260924A_onaxis_LATlf,
     "GRB260924A_onaxis_p22": priors_GRB260924A_onaxis_p22,
     "GRB260924A_onaxis_p22_LATlf": priors_GRB260924A_onaxis_p22_LATlf,
+    "GRB260924A_pl_ISM_s4": priors_GRB260924A_pl_ISM_s4,
+    "GRB260924A_tophat_xi1": priors_GRB260924A_tophat_xi1,
+    "GRB260924A_tophat_ISM_xi1": priors_GRB260924A_tophat_ISM_xi1,
+    "GRB260924A_gaussian_ISM": priors_GRB260924A_gaussian_ISM,
+    "GRB260924A_pl_ISM_s4_xi1": priors_GRB260924A_pl_ISM_s4_xi1,
     "ism_plus_wind_fixlf": priors_ism_plus_wind_fixlf,
     "wind_fixlf": priors_wind_fixlf,
     "ism_fixlf": priors_ism_fixlf,

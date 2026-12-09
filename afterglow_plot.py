@@ -75,6 +75,35 @@ def _multiplier_for_band(band, multipliers):
     return 1
 
 
+def _format_multiplier(multiplier):
+    """Compact legend text for flux multipliers (e.g. ``$10^{4}$`` for 10000)."""
+    m = float(multiplier)
+    if abs(m - round(m)) < 1e-9 * max(1.0, abs(m)):
+        m_int = int(round(m))
+        if abs(m_int) >= 1000:
+            sign = "-" if m_int < 0 else ""
+            n = abs(m_int)
+            exp = 0
+            while n % 10 == 0 and n >= 10:
+                n //= 10
+                exp += 1
+            if n == 1:
+                return rf"${sign}10^{{{exp}}}$"
+            return rf"${sign}{n}\times10^{{{exp}}}$"
+        return str(m_int)
+    if abs(m) >= 1000:
+        exp = int(math.floor(math.log10(abs(m))))
+        coeff = m / (10**exp)
+        if abs(coeff - round(coeff)) < 1e-6:
+            coeff_i = int(round(coeff))
+            if coeff_i == 1 or coeff_i == -1:
+                sign = "-" if coeff_i < 0 else ""
+                return rf"${sign}10^{{{exp}}}$"
+            return rf"${coeff_i}\times10^{{{exp}}}$"
+        return rf"${coeff:.2g}\times10^{{{exp}}}$"
+    return f"{m:g}"
+
+
 # multipliers = {'X-ray(1keV)': 10.0, 'X-ray(10keV)': 100.0, 'g': 1.0, 'L': 1, 'R': 1,'r': 1,
 #'i': 8.0, 'u': 8.0, 'z': 16.0, 'J': 32.0,
 #'radio(1.3GHz)': 100.0, 'radio(6GHz)': 400, 'radio(10GHz)': 1500, 'radio(15GHz)': 2000}
@@ -297,7 +326,9 @@ def lc_plot(
             row["flux_mjy"],
         )
 
-    fig, ax = plt.subplots(1, 1, figsize=(8, 5))
+    fig = plt.figure(figsize=(8, 5.8), layout="constrained")
+    gs = fig.add_gridspec(2, 1, height_ratios=[1.0, 0.2], hspace=0.05)
+    ax = fig.add_subplot(gs[0])
 
     # plot the model curves saved from jetsimpy
     for curve in light_curves:
@@ -328,7 +359,7 @@ def lc_plot(
             Fnu_model * multiplier,
             linewidth=1.0,
             linestyle="-",
-            label=f"{band} x {multiplier}",
+            label=f"{band} x {_format_multiplier(multiplier)}",
             color=resolved_band_colors[band],
             alpha=1,
         )
@@ -386,7 +417,7 @@ def lc_plot(
             """
 
             # Plot upper limits with arrows pointing down
-            plt.errorbar(
+            ax.errorbar(
                 Fnu_ul_obs[:, 0],
                 Fnu_ul_obs[:, 1] * multiplier,
                 yerr=None,
@@ -461,8 +492,19 @@ def lc_plot(
     #        bbox=dict(boxstyle="round,pad=0.5", facecolor="white", alpha=0.9, edgecolor="black"),
     #        verticalalignment='bottom', fontsize=10, fontfamily='monospace')
 
-    ax.legend(edgecolor="none", loc="lower left", ncol=2)
-    fig.tight_layout()
+    ax_leg = fig.add_subplot(gs[1])
+    ax_leg.set_axis_off()
+    handles, labels = ax.get_legend_handles_labels()
+    ax_leg.legend(
+        handles,
+        labels,
+        loc="center",
+        ncol=4,
+        edgecolor="none",
+        frameon=False,
+        columnspacing=1.8,
+        handletextpad=0.5,
+    )
 
     if save_plot:
         pdf_path, png_path = _figure_paths(
