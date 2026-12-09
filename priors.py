@@ -550,27 +550,225 @@ priors_250916A_offax_gam10 = {
     "logA": {"low": 0, "high": 0},
 }
 
-priors_GRB260924A_ism = {
+priors_GRB260924A = {
     # Isotropic equivalent energy [erg] — wide range to accommodate various energies
     "loge0": {"low": 55.0, "high": 57.0},
-    # Magnetic field equipartition fraction
-    "logepsb": {"low": -6, "high": -1},
-    # Electron equipartition fraction
-    "logepse": {"low": -2.5, "high": -0.3},
-    # ISM number density [cm^-3]
-    "logn0": {"low": -3.0, "high": 1.0},
+    # ISM number density [cm^-3]. Set to 0 for pure wind.
+    "n0": {"low": 0.0, "high": 0.0},
     # Half-opening angle of jet core [rad]
-    "logthc": {"low": -3.5, "high": -0.2},
+    "logthc": {"low": -2.2, "high": -0.2},
     # Viewing angle [rad]
-    "thv": {"low": 0.0, "high": 0.0},  # ~0.003–3 rad
+    "logthv": {"low": -4.0, "high": -1.5},  # On-axis: thv << thc
+    # "logksi": {"low": -2.0, "high": -0.04},
     # Electron spectral index
-    "p": {"low": 2.01, "high": 3.2},
+    "p": {"low": 2.4, "high": 3.0},
     # Jet structure power-law index
     "s": {"low": 1, "high": 6},
     # log initial Lorentz factor
-    "loglf": {"low": 1, "high": 4.0},  # Γ₀ ~ 10–10,000
+    "loglf": {"low": 2, "high": 3.2},  # Γ₀ ~ 10–10,000
     # Wind-like medium parameter
-    "logA": {"low": 0, "high": 0},
+    "logA": {"low": -2.0, "high": 1},  # Wind medium strongly motivated
+    "k_m": {"low": 0, "high": 2.0},
+    # "A_V": {"low": 0.0, "high": 2.0},
+    # Magnetic field equipartition fraction
+    "logepsb": {"low": -5, "high": -1},
+    # Electron equipartition fraction
+    "logepse": {"low": -1.2, "high": -0.4},
+}
+
+priors_GRB260924A_ism = {
+    # Isotropic equivalent energy [erg] — wide range to accommodate various energies
+    "loge0": {"low": 55.0, "high": 57.0},
+    # ISM number density [cm^-3]. Set to 0 for pure wind.
+    "logn0": {"low": -5.0, "high": 1.0},
+    # Half-opening angle of jet core [rad]
+    "logthc": {"low": -2.2, "high": -0.2},
+    # Viewing angle [rad]
+    "logthv": {"low": -4.0, "high": -1.5},  # On-axis: thv << thc
+    # "logksi": {"low": -2.0, "high": -0.04},
+    # Electron spectral index
+    "p": {"low": 2.4, "high": 3.0},
+    # Jet structure power-law index
+    "s": {"low": 1, "high": 6},
+    # log initial Lorentz factor
+    "loglf": {"low": 2, "high": 3.2},  # Γ₀ ~ 10–10,000
+    # Wind-like medium parameter
+    "A": {"low": 0.0, "high": 0.0},  # Wind medium strongly motivated
+    "k_m": {"low": 0, "high": 2.0},
+    "A_V": {"low": 0.1, "high": 0.1},
+    # Magnetic field equipartition fraction
+    "logepsb": {"low": -5, "high": -1},
+    # Electron equipartition fraction
+    "logepse": {"low": -1.2, "high": -0.4},
+}
+
+priors_GRB260924A_hostext = {
+    # Isotropic equivalent energy [erg] — wide range to accommodate various energies
+    "loge0": {"low": 55.0, "high": 57.0},
+    # ISM number density [cm^-3]. Set to 0 for pure wind.
+    "n0": {"low": 0.0, "high": 0.0},
+    # Half-opening angle of jet core [rad]
+    "logthc": {"low": -2.5, "high": -0.2},
+    # Viewing angle [rad]
+    "logthv": {"low": -4.0, "high": -1.5},  # On-axis: thv << thc
+    # "logksi": {"low": -2.0, "high": -0.04},
+    # Electron spectral index
+    "p": {"low": 2.05, "high": 3.0},
+    # Jet structure power-law index
+    "s": {"low": 1, "high": 6},
+    # log initial Lorentz factor
+    "loglf": {"low": 2, "high": 3.2},  # Γ₀ ~ 10–10,000
+    # Wind-like medium parameter
+    "logA": {"low": -2.0, "high": 1},  # Wind medium strongly motivated
+    "k_m": {"low": 0, "high": 2.2},
+    "A_V": {"low": 0.0, "high": 2.0},
+    # Constant host flux in optical bands [mJy]: 10 nJy - 10 uJy (AB ~30 - 21.4)
+    "logFhost": {"low": -5.0, "high": -2.0},
+    # Magnetic field equipartition fraction
+    "logepsb": {"low": -5, "high": -1},
+    # Electron equipartition fraction
+    "logepse": {"low": -1.6, "high": -0.4},
+}
+
+
+priors_GRB260924A_hostext_nohost = {
+    # Isotropic equivalent energy [erg] — wide range to accommodate various energies
+    "loge0": {"low": 55.0, "high": 57.0},
+    # ISM number density [cm^-3]. Set to 0 for pure wind.
+    "n0": {"low": 0.0, "high": 0.0},
+    # Half-opening angle of jet core [rad]
+    "logthc": {"low": -2.5, "high": -0.2},
+    # Viewing angle [rad]
+    "logthv": {"low": -4.0, "high": -1.5},  # On-axis: thv << thc
+    # "logksi": {"low": -2.0, "high": -0.04},
+    # Electron spectral index
+    "p": {"low": 2.05, "high": 3.0},
+    # Jet structure power-law index
+    "s": {"low": 1, "high": 6},
+    # log initial Lorentz factor
+    "loglf": {"low": 2, "high": 3.2},  # Γ₀ ~ 10–10,000
+    # Wind-like medium parameter
+    "logA": {"low": -2.0, "high": 1},  # Wind medium strongly motivated
+    "k_m": {"low": 0, "high": 2.2},
+    "A_V": {"low": 0.0, "high": 2.0},
+    # Magnetic field equipartition fraction
+    "logepsb": {"low": -5, "high": -1},
+    # Electron equipartition fraction
+    "logepse": {"low": -1.6, "high": -0.4},
+}
+
+# hostext_nohost with logA and logepse widened below the edges hit in the
+# *_hostext*_IGM_HE runs. p stays >= 2.05: VegasAfterglow flux -> 0 as p -> 2.
+priors_GRB260924A_nohost_wide = {
+    "loge0": {"low": 55.0, "high": 57.0},
+    "n0": {"low": 0.0, "high": 0.0},
+    "logthc": {"low": -2.5, "high": -0.2},
+    "logthv": {"low": -4.0, "high": -1.5},
+    "p": {"low": 2.05, "high": 3.0},
+    "s": {"low": 1, "high": 6},
+    "loglf": {"low": 2, "high": 3.2},
+    "logA": {"low": -4.0, "high": 1},
+    "k_m": {"low": 0, "high": 2.2},
+    "A_V": {"low": 0.0, "high": 2.0},
+    "logepsb": {"low": -5, "high": -1},
+    "logepse": {"low": -2.5, "high": -0.4},
+}
+
+# nohost_wide with Gamma_0 restricted to the LAT pair-opacity range (Gamma_min ~ 600).
+priors_GRB260924A_nohost_wide_LATlf = {
+    **{k: dict(v) for k, v in priors_GRB260924A_nohost_wide.items()},
+    "loglf": {"low": 2.78, "high": 3.5},
+}
+
+# nohost_wide with p restricted to the closure-relation value (p ~ 2.8; Fraija et al.).
+priors_GRB260924A_nohost_wide_p28 = {
+    **{k: dict(v) for k, v in priors_GRB260924A_nohost_wide.items()},
+    "p": {"low": 2.7, "high": 3.0},
+}
+
+priors_GRB260924A_nohost_wide_p26 = {
+    **{k: dict(v) for k, v in priors_GRB260924A_nohost_wide.items()},
+    "p": {"low": 2.6, "high": 3.0},
+}
+
+# nohost_wide with A_V fixed to 0 and logthc widened to -3. logthv is used for
+# free viewing (reference run); logksi = log10(thv/thc) <= 0 with --use_ksi.
+priors_GRB260924A_freeview = {
+    **{k: dict(v) for k, v in priors_GRB260924A_nohost_wide.items()},
+    "logthc": {"low": -3.0, "high": -0.2},
+    "logksi": {"low": -2.0, "high": 0.0},
+    "A_V": {"low": 0.0, "high": 0.0},
+}
+
+priors_GRB260924A_onaxis = {k: dict(v) for k, v in priors_GRB260924A_freeview.items()}
+
+# onaxis with Gamma_0 restricted to the LAT pair-opacity range (Gamma_min ~ 600).
+priors_GRB260924A_onaxis_LATlf = {
+    **{k: dict(v) for k, v in priors_GRB260924A_onaxis.items()},
+    "loglf": {"low": 2.78, "high": 3.5},
+}
+
+# p >= 2.2 removes the low-p tail where eps_e compensates (p-2)/(p-1).
+priors_GRB260924A_onaxis_p22 = {
+    **{k: dict(v) for k, v in priors_GRB260924A_onaxis.items()},
+    "p": {"low": 2.2, "high": 3.0},
+}
+
+priors_GRB260924A_onaxis_p22_LATlf = {
+    **{k: dict(v) for k, v in priors_GRB260924A_onaxis_p22.items()},
+    "loglf": {"low": 2.78, "high": 3.5},
+}
+
+priors_GRB260924A_fixe1 = {
+    # Isotropic equivalent energy [erg] — wide range to accommodate various energies
+    "loge0": {"low": 55.0, "high": 57.0},
+    # ISM number density [cm^-3]. Set to 0 for pure wind.
+    "n0": {"low": 0.0, "high": 0.0},
+    # Half-opening angle of jet core [rad]
+    "logthc": {"low": -2.5, "high": -0.2},
+    # Viewing angle [rad]
+    "logthv": {"low": -4, "high": -1.5},  # On-axis: thv << thc
+    # "logksi": {"low": -2.0, "high": -0.04},
+    # Electron spectral index
+    "p": {"low": 2.4, "high": 3.0},
+    # Jet structure power-law index
+    "s": {"low": 1, "high": 6},
+    # log initial Lorentz factor
+    "loglf": {"low": 2, "high": 3.2},  # Γ₀ ~ 10–10,000
+    # Wind-like medium parameter
+    "logA": {"low": -2.0, "high": 1},  # Wind medium strongly motivated
+    "k_m": {"low": 0, "high": 2.0},
+    "A_V": {"low": 0.0, "high": 2.0},
+    # Magnetic field equipartition fraction
+    "logepsb": {"low": -5, "high": -1},
+    # Electron equipartition fraction
+    "logepse": {"low": -1.0, "high": -1.0},
+}
+
+priors_GRB260924A_fixe2 = {
+    # Isotropic equivalent energy [erg] — wide range to accommodate various energies
+    "loge0": {"low": 55.0, "high": 57.0},
+    # ISM number density [cm^-3]. Set to 0 for pure wind.
+    "n0": {"low": 0.0, "high": 0.0},
+    # Half-opening angle of jet core [rad]
+    "logthc": {"low": -2.5, "high": -0.2},
+    # Viewing angle [rad]
+    "logthv": {"low": -4, "high": -1.5},  # On-axis: thv << thc
+    # "logksi": {"low": -2.0, "high": -0.04},
+    # Electron spectral index
+    "p": {"low": 2.4, "high": 3.0},
+    # Jet structure power-law index
+    "s": {"low": 1, "high": 6},
+    # log initial Lorentz factor
+    "loglf": {"low": 2, "high": 3.2},  # Γ₀ ~ 10–10,000
+    # Wind-like medium parameter
+    "logA": {"low": -2.0, "high": 1},  # Wind medium strongly motivated
+    "k_m": {"low": 0, "high": 2.0},
+    "A_V": {"low": 0.0, "high": 2.0},
+    # Magnetic field equipartition fraction
+    "logepsb": {"low": -5, "high": -1},
+    # Electron equipartition fraction
+    "logepse": {"low": -0.699, "high": -0.699},
 }
 
 priors_GRB260924A_wind = {
@@ -585,7 +783,7 @@ priors_GRB260924A_wind = {
     # Half-opening angle of jet core [rad]
     "logthc": {"low": -3.5, "high": -0.2},
     # Viewing angle [rad]
-    "logthv": {"low": -5.0, "high": -0.2},  # ~0.003–3 rad
+    "logthv": {"low": -2.5, "high": -1.0},  # On-axis: thv << thc
     # Electron spectral index
     "p": {"low": 2.01, "high": 3.2},
     # Jet structure power-law index
@@ -594,7 +792,7 @@ priors_GRB260924A_wind = {
     "loglf": {"low": 1, "high": 4.0},  # Γ₀ ~ 10–10,000
     # Wind-like medium parameter
     "logA": {"low": -3.0, "high": 0.5},  # Wind medium strongly motivated
-    "k_m": {"low": 0.0, "high": 2.0},
+    "k_m": {"low": 0.0, "high": 2.5},
 }
 
 priors_GRB260924A_wind_perfonax = {
@@ -833,6 +1031,20 @@ priors_map = {
     "GRB260924A_wind_fixk": priors_GRB260924A_wind_fixk,
     "GRB260924A_ism": priors_GRB260924A_ism,
     "GRB260924A_ism_plus_wind": priors_GRB260924A_ism_plus_wind,
+    "GRB260924A": priors_GRB260924A,
+    "GRB260924A_fixe1": priors_GRB260924A_fixe1,
+    "GRB260924A_fixe2": priors_GRB260924A_fixe2,
+    "GRB260924A_hostext": priors_GRB260924A_hostext,
+    "GRB260924A_hostext_nohost": priors_GRB260924A_hostext_nohost,
+    "GRB260924A_nohost_wide": priors_GRB260924A_nohost_wide,
+    "GRB260924A_nohost_wide_LATlf": priors_GRB260924A_nohost_wide_LATlf,
+    "GRB260924A_nohost_wide_p28": priors_GRB260924A_nohost_wide_p28,
+    "GRB260924A_nohost_wide_p26": priors_GRB260924A_nohost_wide_p26,
+    "GRB260924A_freeview": priors_GRB260924A_freeview,
+    "GRB260924A_onaxis": priors_GRB260924A_onaxis,
+    "GRB260924A_onaxis_LATlf": priors_GRB260924A_onaxis_LATlf,
+    "GRB260924A_onaxis_p22": priors_GRB260924A_onaxis_p22,
+    "GRB260924A_onaxis_p22_LATlf": priors_GRB260924A_onaxis_p22_LATlf,
     "ism_plus_wind_fixlf": priors_ism_plus_wind_fixlf,
     "wind_fixlf": priors_wind_fixlf,
     "ism_fixlf": priors_ism_fixlf,

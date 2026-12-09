@@ -95,7 +95,9 @@ lc_plot_settings_default = {
     "xlim": (1e2, 1e7),
     "ylim": (1e-9, 1e5),
     "multipliers": {
+        "LAT(1GeV)": 1e5,
         "X-ray(10keV)": 50,
+        "X-ray(1keV)": 5,
         "u": 1,
         "g": 20,
         "b": 50,
@@ -116,6 +118,7 @@ lc_plot_settings_default = {
     },
     "band_colors": {
         "X-ray(10keV)": "darkviolet",
+        "X-ray(1keV)": "darkviolet",
         "u": "teal",
         "u'": "teal",
         "VT_B": "royalblue",
@@ -142,6 +145,7 @@ lc_plot_settings_default = {
     },
     "band_secondary_colors": {
         "X-ray(10keV)": "lavender",
+        "X-ray(1keV)": "lavender",
         "u": "mediumturquoise",
         "VT_B": "lightsteelblue",
         "b": "lightsteelblue",

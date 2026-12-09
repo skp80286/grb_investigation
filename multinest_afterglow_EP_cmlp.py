@@ -69,13 +69,15 @@ chat_id = os.environ["Tele_Transient_chat_id"]
 def params_for_jetsimpy_model(params):
     """Copy params for model().
 
-    Sets ``spreading`` from ``--spreading`` and ``use_ul`` from ``--use_ul``
-    (each 0 or 1). With ``--use_ksi``, sets logthv from logksi + logthc
-    (thv = xi * thc).
+    Sets ``spreading`` from ``--spreading``, ``ssc`` from ``--ssc``, ``kn``
+    from ``--kn``, and ``use_ul`` from ``--use_ul`` (each 0 or 1). With
+    ``--use_ksi``, sets logthv from logksi + logthc (thv = xi * thc).
     """
 
     p = dict(params)
     p["spreading"] = int(args.spreading)
+    p["ssc"] = int(args.ssc)
+    p["kn"] = int(args.kn)
     p["use_ul"] = int(args.use_ul)
 
     if args.use_ksi:
@@ -264,7 +266,7 @@ def load_observations(
         )
         n_missing_ul = int(missing_ul.sum())
         if n_missing_ul:
-            sigma_ul[missing_ul] = obs_flux[missing_ul] / 3.0
+            sigma_ul[missing_ul] = obs_flux[missing_ul] / REDBACK_UPPER_LIMIT_SIGMA
             logger.info(
                 "Treating %d upper limits with missing or unusable FluxErrs "
                 "as 3-sigma limits (sigma = flux/3). Fractional errors below "
@@ -451,8 +453,9 @@ def log_likelihood_redback(cube, ndim, nparams):
 
         ln L = -1/2 (residual / sigma)^2 - 1/2 ln(2 pi sigma^2)
 
-    Upper limits follow ``GaussianLikelihoodWithUpperLimits`` with the default
-    3-sigma limit. The measurement sigma is F_lim / 3, and
+    Upper limits follow ``GaussianLikelihoodWithUpperLimits``, with sigma the
+    row's FluxErrs. Rows whose FluxErrs is a placeholder fall back to the
+    redback default of a 3-sigma limit, sigma = F_lim / 3. Then
 
         ln L = ln Phi((F_lim - F_model) / sigma)
 
@@ -488,8 +491,7 @@ def log_likelihood_redback(cube, ndim, nparams):
         detection_ll = 0.0
 
     if np.any(obs_ul):
-        sigma_measurement = obs_flux[obs_ul] / REDBACK_UPPER_LIMIT_SIGMA
-        standardized = (obs_flux[obs_ul] - model_flux[obs_ul]) / sigma_measurement
+        standardized = (obs_flux[obs_ul] - model_flux[obs_ul]) / sigma_ul[obs_ul]
         cdf_values = 0.5 * (1.0 + erf(standardized / np.sqrt(2.0)))
         cdf_values = np.clip(cdf_values, 1e-30, 1.0 - 1e-30)
         ul_ll = np.sum(np.log(cdf_values))
@@ -512,21 +514,31 @@ def numbers_only_title(val, q, labels):
     return f"{val:.3f}$^{{+{q[1] - val:.2f}}}_{{-{val - q[0]:.2f}}}$"
 
 
-def draw_figures(basedir, plot_data):
-    """Draw light-curve and optional diagnostic figures from plot arrays."""
+def draw_figures(basedir, plot_data, name_suffix="", parameter_label="median"):
+    """Draw light-curve and optional diagnostic figures from plot arrays.
+
+    ``name_suffix`` is appended to each output filename so a second set of
+    figures (for example best-fit parameters) does not replace the first.
+    """
     lc_plot(
         basedir,
         plot_data,
         hide_z_text=args.hide_z_text,
         plot_settings=lc_plot_settings,
+        name_suffix=name_suffix,
     )
 
     if args.plot_spectrum:
-        spectrum_plot(basedir, plot_data)
-        characteristic_trajectory_plot(basedir, plot_data)
+        spectrum_plot(basedir, plot_data, name_suffix=name_suffix)
+        characteristic_trajectory_plot(basedir, plot_data, name_suffix=name_suffix)
 
     if args.plot_break_frequencies:
-        break_frequency_evolution_plot(basedir, plot_data)
+        break_frequency_evolution_plot(
+            basedir,
+            plot_data,
+            name_suffix=name_suffix,
+            parameter_label=parameter_label,
+        )
 
     if args.plot_residuals.strip():
         for filt in (s.strip() for s in args.plot_residuals.split(",") if s.strip()):
@@ -536,6 +548,7 @@ def draw_figures(basedir, plot_data):
                 plot_data,
                 filt=filt,
                 plot_settings=lc_plot_settings,
+                name_suffix=name_suffix,
             )
 
 
@@ -556,6 +569,25 @@ parser.add_argument(
     help=(
         "Enable lateral jet spreading in VegasAfterglow. "
         "Use --no-spreading to turn it off (default)."
+    ),
+)
+parser.add_argument(
+    "--ssc",
+    action=argparse.BooleanOptionalAction,
+    default=True,
+    help=(
+        "Enable synchrotron self-Compton and inverse Compton cooling in "
+        "VegasAfterglow (default). Use --no-ssc for synchrotron cooling only."
+    ),
+)
+parser.add_argument(
+    "--kn",
+    action=argparse.BooleanOptionalAction,
+    default=True,
+    help=(
+        "Enable Klein-Nishina corrections to inverse Compton cooling in "
+        "VegasAfterglow (default). Requires SSC. Use --no-kn for the "
+        "Thomson cross-section."
     ),
 )
 parser.add_argument("--livepoints", type=int, default=500)
@@ -698,6 +730,8 @@ logger = logging.getLogger(__name__)
 logger.info(f"Commandline: {' '.join(sys.argv)}")
 logger.info("Afterglow library: %s", args.library)
 logger.info("Vegas jet spreading: %s", args.spreading)
+logger.info("Vegas inverse Compton cooling (ssc): %s", args.ssc)
+logger.info("Vegas Klein-Nishina corrections (kn): %s", args.kn)
 
 # setup for the params
 """
@@ -796,6 +830,8 @@ param_names_math = {
     "logA": r"$\log_{10}(A)$",
     "k": r"$k$",
     "k_m": r"$k_m$",
+    "A_V": r"$A_{V,\mathrm{host}}$",
+    "logFhost": r"$\log_{10}(F_{\mathrm{host}}/\mathrm{mJy})$",
 }
 param_names_display = [param_names_math[p] for p in param_names]
 # param_names_greeks = [r"$\log_{10}(E_{K,iso})", r"$\log_{10}(\epsilon_{B})$",  r"$\log_{10}(\epsilon_{e})$", r"$\log_{10}(n0)$", r"$\theta_{c}$", r"$\theta_{v}$", r"$\Gamma_0$"]
@@ -815,6 +851,11 @@ if not args.post_process_only and not args.plot_only:
     for key, value in priors_uniform.items():
         logger.info(f"{key}: {value}")
     logger.info(f"###########################")
+    if "A_V" in priors_uniform:
+        logger.info(
+            "Host extinction on (Pei 1992 SMC). A_V prior: %s",
+            priors_uniform["A_V"],
+        )
 
     (
         obs_time,
@@ -847,10 +888,9 @@ if not args.post_process_only and not args.plot_only:
             n_params,
             outputfiles_basename=outputfiles_basename,
             n_live_points=args.livepoints,
-            sampling_efficiency=0.3,
-            evidence_tolerance=0.1,
+            sampling_efficiency=0.8,
+            evidence_tolerance=0.3,
             importance_nested_sampling=True,
-            const_efficiency_mode=False,
             resume=False,
             verbose=True,
         )
@@ -984,6 +1024,8 @@ if rank == 0:  # Only one process does the analysis
     median_params["jetType"] = args.jetType
     median_params["z"] = args.redshift
     median_params["spreading"] = int(args.spreading)
+    median_params["ssc"] = int(args.ssc)
+    median_params["kn"] = int(args.kn)
     median_params["use_ul"] = int(args.use_ul)
     # params['logepse']=-1
     # params['loglf']=np.log10(200.0)
@@ -1010,6 +1052,8 @@ if rank == 0:  # Only one process does the analysis
         params["jetType"] = args.jetType
         params["z"] = args.redshift
         params["spreading"] = int(args.spreading)
+        params["ssc"] = int(args.ssc)
+        params["kn"] = int(args.kn)
         params["use_ul"] = int(args.use_ul)
         # params['logepse']=-1
         # params['loglf']=np.log10(200.0)
@@ -1033,6 +1077,24 @@ if rank == 0:  # Only one process does the analysis
     logger.info("Saved plot data to %s", plot_data_path)
 
     draw_figures(basedir, plot_data)
+
+    bestfit_model_params = dict(median_params)
+    for i, value in enumerate(bestfit_params["parameters"]):
+        bestfit_model_params[param_names[i]] = value
+    logger.info("Evaluating model curves for plotting from best-fit parameters")
+    bestfit_plot_data = compute_plot_data(
+        params_for_jetsimpy_model(bestfit_model_params),
+        sig3_params,
+        args.fullobsfile,
+        lc_plot_settings["xlim"],
+        library=args.library,
+    )
+    draw_figures(
+        basedir,
+        bestfit_plot_data,
+        name_suffix="bestfit",
+        parameter_label="best-fit",
+    )
 
     if args.alert:
         message = (

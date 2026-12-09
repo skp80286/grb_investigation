@@ -19,6 +19,15 @@ logger = logging.getLogger(__name__)
 
 # FluxDensity / F_ν: erg/s/cm^2/Hz per mJy. jetsimpy Flux is band-integrated cgs.
 _MJY_PER_CGS_FNU = 1e-26
+# cgs speed of light, and the A_mag -> optical-depth factor 0.4 ln(10).
+_C_CGS = 2.99792458e10
+_LN10_OVER_2P5 = 0.4 * np.log(10.0)
+# Observer-frame frequency window (Hz) that receives the constant host flux:
+# 300-1000 nm, i.e. g, r, R and z but not J/H/K.
+HOST_FLUX_NU_MIN = 3.0e14
+HOST_FLUX_NU_MAX = 1.0e15
+# Observer times (s) added to every VegasAfterglow call; see _vegas_flux_density_mjy.
+_VEGAS_ANCHOR_TIMES = np.geomspace(1.0, 1.0e8, 81)
 
 # jetsimpy wind: n = nwind * (r / 1e17 cm)^{-2}. Vegas A_star=1 has
 # n = 5e11 / r^2, so A_star = nwind * (1e17)^2 / 5e11.
@@ -40,7 +49,7 @@ SPECTRUM_PLOT_TIME_EPOCHS = np.array(
         4e3,
         15934,
         72000,
-        210600,
+        220000,
         826000,
     ],
     dtype=float,
@@ -230,7 +239,12 @@ def _vegas_jet(params):
 
 
 def _build_vegas_model(params):
-    """VegasAfterglow model. ``params`` must already be expanded to physical keys."""
+    """VegasAfterglow model. ``params`` must already be expanded to physical keys.
+
+    ``params['ssc']`` turns on synchrotron self-Compton, including inverse
+    Compton cooling of the electrons. ``params['kn']`` adds Klein-Nishina
+    corrections to that calculation. Missing values leave both off.
+    """
     from VegasAfterglow import Model, Observer, Radiation
 
     dl_cm = cosmo.luminosity_distance(params["z"]).to("cm").value
@@ -238,7 +252,13 @@ def _build_vegas_model(params):
         jet=_vegas_jet(params),
         medium=_vegas_medium(params["n0"], params["A"], params.get("k_m", 2.0)),
         observer=Observer(lumi_dist=dl_cm, z=params["z"], theta_obs=params["thv"]),
-        fwd_rad=Radiation(eps_e=params["epse"], eps_B=params["epsb"], p=params["p"]),
+        fwd_rad=Radiation(
+            eps_e=params["epse"],
+            eps_B=params["epsb"],
+            p=params["p"],
+            ssc=bool(params.get("ssc", False)),
+            kn=bool(params.get("kn", False)),
+        ),
     )
 
 
@@ -261,20 +281,27 @@ def _broadcast_time_frequency(obs_time, obs_nu):
 
 
 def _vegas_flux_density_mjy(obs_time, obs_nu, params):
-    """Synchrotron F_ν in mJy. ``params`` must already be expanded."""
-    # logger.info(f"_vegas_flux_density_mjy params: {params}")
+    """Synchrotron F_ν in mJy. ``params`` must already be expanded.
+
+    VegasAfterglow sizes its internal time grid from the requested times, so a
+    narrow or sparse request gives wrong (sometimes zero) fluxes. Every call is
+    therefore padded with ``_VEGAS_ANCHOR_TIMES`` and the padding is discarded.
+    """
     times, nus, scalar, shape = _broadcast_time_frequency(obs_time, obs_nu)
     vegas_model = _build_vegas_model(params)
-    order = np.argsort(times, kind="mergesort")
+    n_obs = times.size
+    all_times = np.concatenate([times, _VEGAS_ANCHOR_TIMES])
+    all_nus = np.concatenate([nus, np.full(_VEGAS_ANCHOR_TIMES.size, nus[0])])
+    order = np.argsort(all_times, kind="mergesort")
     if np.unique(nus).size == 1:
-        grid = vegas_model.flux_density_grid(times[order], np.array([nus[0]]))
+        grid = vegas_model.flux_density_grid(all_times[order], np.array([nus[0]]))
         fnu_sorted = np.asarray(grid.total, dtype=float).reshape(-1)
     else:
-        paired = vegas_model.flux_density(times[order], nus[order])
+        paired = vegas_model.flux_density(all_times[order], all_nus[order])
         fnu_sorted = np.asarray(paired.total, dtype=float).reshape(-1)
-    fnu = np.empty(times.size, dtype=float)
-    fnu[order] = fnu_sorted
-    fnu = fnu / _MJY_PER_CGS_FNU
+    fnu_all = np.empty(all_times.size, dtype=float)
+    fnu_all[order] = fnu_sorted
+    fnu = fnu_all[:n_obs] / _MJY_PER_CGS_FNU
     if scalar:
         return fnu.reshape(())
     # logger.info(f"_vegas_flux_density_mjy returning: {fnu}")
@@ -294,14 +321,78 @@ def _jetsimpy_flux_density_mjy(obs_time, obs_nu, params):
     )
 
 
+def _host_extinction_factor(obs_nu, z, A_V):
+    """Pei (1992) SMC attenuation at observer-frame frequencies.
+
+    ``A_V`` is the host-galaxy V-band extinction in magnitudes. The curve is
+    evaluated at ``lambda_rest = c / (nu_obs (1 + z))``. It is zero shortward
+    of the Lyman limit, so X-ray points are unchanged, and negligible at radio.
+    """
+    from VegasAfterglow.extinction import smc
+
+    lam_rest_cm = (_C_CGS / np.asarray(obs_nu, dtype=float)) / (1.0 + float(z))
+    return np.exp(-float(A_V) * _LN10_OVER_2P5 * smc(lam_rest_cm))
+
+
+def _apply_host_extinction(flux, obs_nu, params):
+    """Dim ``flux`` by host extinction when ``params`` contains ``A_V``.
+
+    Absent ``A_V`` leaves the flux untouched, so a prior set that does not
+    include the parameter is unchanged. Galactic extinction is not applied.
+    """
+    if "A_V" not in params:
+        return flux
+    A_V = float(params["A_V"])
+    if A_V == 0.0:
+        return flux
+    factor = np.asarray(_host_extinction_factor(obs_nu, params["z"], A_V), dtype=float)
+    flux = np.asarray(flux, dtype=float)
+    try:
+        return flux * np.broadcast_to(factor, flux.shape)
+    except ValueError as exc:
+        raise ValueError(
+            f"host extinction factor shape {factor.shape} does not match "
+            f"flux shape {flux.shape}"
+        ) from exc
+
+
+def _add_host_flux(flux, obs_nu, params):
+    """Add a constant host-galaxy flux density when ``params`` contains ``Fhost``.
+
+    ``Fhost`` is in mJy (sampled as ``logFhost``), is the same in every band
+    with ``HOST_FLUX_NU_MIN <= nu <= HOST_FLUX_NU_MAX`` and does not vary in time.
+    It is an observed quantity, so it is added after host extinction.
+    """
+    if "Fhost" not in params:
+        return flux
+    nu = np.asarray(obs_nu, dtype=float)
+    in_band = (nu >= HOST_FLUX_NU_MIN) & (nu <= HOST_FLUX_NU_MAX)
+    flux = np.asarray(flux, dtype=float)
+    try:
+        return flux + float(params["Fhost"]) * np.broadcast_to(in_band, flux.shape)
+    except ValueError as exc:
+        raise ValueError(
+            f"host flux band mask shape {in_band.shape} does not match "
+            f"flux shape {flux.shape}"
+        ) from exc
+
+
 def model(obs_time, obs_nu, params, library=None):
-    """Synchrotron flux density in mJy at observer times (s) and frequencies (Hz)."""
+    """Synchrotron flux density in mJy at observer times (s) and frequencies (Hz).
+
+    When ``params`` contains ``A_V``, the returned flux includes host-galaxy
+    dust extinction (Pei 1992 SMC). When it contains ``Fhost``, a constant
+    host flux is added in the optical bands.
+    """
     library = resolve_afterglow_library(library)
     p = copy.deepcopy(params)
     _expand_jetsimpy_params_inplace(p)
     if library == "vegas":
-        return _vegas_flux_density_mjy(obs_time, obs_nu, p)
-    return _jetsimpy_flux_density_mjy(obs_time, obs_nu, p)
+        flux = _vegas_flux_density_mjy(obs_time, obs_nu, p)
+    else:
+        flux = _jetsimpy_flux_density_mjy(obs_time, obs_nu, p)
+    flux = _apply_host_extinction(flux, obs_nu, p)
+    return _add_host_flux(flux, obs_nu, p)
 
 
 def _estimate_break_frequencies(nu, fnu):
@@ -749,6 +840,11 @@ def compute_plot_data(
         characteristics = vegas_characteristics_at_epochs(
             physical, epochs, spectrum_fnu
         )
+    # Plotted spectrum matches the photometry. Characteristic frequencies were
+    # taken from the intrinsic spectrum above, and the break-frequency spectrum
+    # below is computed separately, still without dust.
+    spectrum_fnu = _apply_host_extinction(spectrum_fnu, spectrum_nu, physical)
+    spectrum_fnu = _add_host_flux(spectrum_fnu, spectrum_nu, physical)
 
     break_times = np.geomspace(1.0, 1.0e6, num=n_break_times)
     if str(physical["jetType"]).lower() == "tophat":

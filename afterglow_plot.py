@@ -225,6 +225,13 @@ def _apply_paper_style(legend_fontsize=12, line_width=0.75):
     )
 
 
+def _figure_paths(basedir, stem, name_suffix=""):
+    """PDF and PNG paths. A suffix keeps a second figure from replacing the first."""
+    if name_suffix:
+        stem = f"{stem}_{name_suffix}"
+    return f"{basedir}/{stem}.pdf", f"{basedir}/{stem}.png"
+
+
 def _light_curve_style(plot_settings):
     settings = lc_plot_settings_default if plot_settings is None else plot_settings
     required_settings = {
@@ -250,6 +257,7 @@ def lc_plot(
     save_plot=True,
     hide_z_text=False,
     plot_settings=None,
+    name_suffix="",
 ):
     """Plot a light curve from arrays in ``plot_data`` (no model evaluation)."""
     settings = _light_curve_style(plot_settings)
@@ -457,23 +465,13 @@ def lc_plot(
     fig.tight_layout()
 
     if save_plot:
-        logging.info(
-            f"Saving lightcurve fit plot to: {basedir}/lc_afterflow_obs_matching.pdf"
+        pdf_path, png_path = _figure_paths(
+            basedir, "lc_afterflow_obs_matching", name_suffix
         )
-        fig.savefig(
-            f"{basedir}/lc_afterflow_obs_matching.pdf",
-            format="pdf",
-            bbox_inches="tight",
-        )
-        logging.info(
-            f"Saving lightcurve fit plot to: {basedir}/lc_afterflow_obs_matching.png"
-        )
-        fig.savefig(
-            f"{basedir}/lc_afterflow_obs_matching.png",
-            format="png",
-            bbox_inches="tight",
-            dpi=300,
-        )
+        logging.info("Saving lightcurve fit plot to: %s", pdf_path)
+        fig.savefig(pdf_path, format="pdf", bbox_inches="tight")
+        logging.info("Saving lightcurve fit plot to: %s", png_path)
+        fig.savefig(png_path, format="png", bbox_inches="tight", dpi=300)
     if show_plot:
         plt.show()
     plt.close(fig)
@@ -553,6 +551,7 @@ def spectrum_plot(
     plot_data,
     show_plot=False,
     save_plot=True,
+    name_suffix="",
 ):
     """Plot the saved afterglow spectrum F_ν vs ν. Does not evaluate the model."""
     _apply_paper_style(legend_fontsize=10)
@@ -630,8 +629,9 @@ def spectrum_plot(
     fig.tight_layout()
 
     if save_plot:
-        pdf_path = f"{basedir}/spectrum_afterglow_epochs.pdf"
-        png_path = f"{basedir}/spectrum_afterglow_epochs.png"
+        pdf_path, png_path = _figure_paths(
+            basedir, "spectrum_afterglow_epochs", name_suffix
+        )
         logging.info("Saving spectrum plot to: %s", pdf_path)
         fig.savefig(pdf_path, format="pdf", bbox_inches="tight")
         logging.info("Saving spectrum plot to: %s", png_path)
@@ -646,6 +646,7 @@ def characteristic_trajectory_plot(
     plot_data,
     show_plot=False,
     save_plot=True,
+    name_suffix="",
 ):
     """Plot ν_a, ν_m, ν_c, and F_ν,max versus observer time. Does not evaluate the model."""
     chars = plot_data.get("characteristics")
@@ -680,8 +681,9 @@ def characteristic_trajectory_plot(
     fig.tight_layout()
 
     if save_plot:
-        pdf_path = f"{basedir}/vegas_characteristics.pdf"
-        png_path = f"{basedir}/vegas_characteristics.png"
+        pdf_path, png_path = _figure_paths(
+            basedir, "vegas_characteristics", name_suffix
+        )
         logging.info("Saving characteristic trajectories to: %s", pdf_path)
         fig.savefig(pdf_path, format="pdf", bbox_inches="tight")
         logging.info("Saving characteristic trajectories to: %s", png_path)
@@ -719,6 +721,8 @@ def break_frequency_evolution_plot(
     plot_data,
     show_plot=False,
     save_plot=True,
+    name_suffix="",
+    parameter_label="median",
 ):
     """Plot saved synchrotron break frequencies. Does not evaluate the model."""
     _apply_paper_style(legend_fontsize=10, line_width=0.9)
@@ -729,18 +733,21 @@ def break_frequency_evolution_plot(
     nu_c_all = np.asarray(breaks["nu_c"], dtype=float)
     if breaks["method"] == "analytical":
         title = (
-            r"Evolution of $\nu_m$ and $\nu_c$ (analytical scalings, median parameters)"
+            rf"Evolution of $\nu_m$ and $\nu_c$ "
+            rf"(analytical scalings, {parameter_label} parameters)"
         )
     else:
         title = (
-            r"Evolution of $\nu_m$ and $\nu_c$ (from spectrum, median jet parameters)"
+            rf"Evolution of $\nu_m$ and $\nu_c$ "
+            rf"(from spectrum, {parameter_label} jet parameters)"
         )
 
     fig = _figure_break_frequency_evolution(times, nu_m_all, nu_c_all, title)
 
     if save_plot:
-        pdf_path = f"{basedir}/break_frequencies_evolution.pdf"
-        png_path = f"{basedir}/break_frequencies_evolution.png"
+        pdf_path, png_path = _figure_paths(
+            basedir, "break_frequencies_evolution", name_suffix
+        )
         logging.info("Saving break-frequency plot to: %s", pdf_path)
         fig.savefig(pdf_path, format="pdf", bbox_inches="tight")
         logging.info("Saving break-frequency plot to: %s", png_path)
@@ -768,6 +775,7 @@ def residual_plot(
     show_plot=False,
     save_plot=True,
     plot_settings=None,
+    name_suffix="",
 ):
     """
     Plot fractional residuals (observed − model) / model for one band vs time.
@@ -844,8 +852,7 @@ def residual_plot(
 
     safe = _sanitize_filename_component(filt)
     if save_plot:
-        pdf_path = f"{basedir}/residual_{safe}.pdf"
-        png_path = f"{basedir}/residual_{safe}.png"
+        pdf_path, png_path = _figure_paths(basedir, f"residual_{safe}", name_suffix)
         logging.info("Saving residual plot to: %s", pdf_path)
         fig.savefig(pdf_path, format="pdf", bbox_inches="tight")
         logging.info("Saving residual plot to: %s", png_path)
