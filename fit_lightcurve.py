@@ -1564,14 +1564,26 @@ def plot_common_results(data, fits, model, bands, output=None):
     ax.grid(True, which="both", alpha=0.3)
     ax.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
 
-    ax.legend(
-        handles=legend_handles,
-        loc="upper left",
-        bbox_to_anchor=(1.01, 1.0),
-        borderaxespad=0,
-        fontsize=8,
-        frameon=True,
-    )
+    n_legend = len(legend_handles)
+
+    if n_legend:
+        n_cols = min(n_legend, 4)
+        n_rows = (n_legend + n_cols - 1) // n_cols
+        # Room under the residual xlabel for the legend, plus the label itself.
+        legend_in = 0.24 * n_rows + 0.04
+        fig_h = 3.5 + legend_in
+        fig.set_size_inches(5, fig_h)
+        fig.subplots_adjust(bottom=(0.50 + legend_in) / fig_h)
+
+        fig.legend(
+            handles=legend_handles,
+            loc="lower center",
+            bbox_to_anchor=(0.5, 0.0),
+            ncol=n_cols,
+            fontsize=8,
+            frameon=True,
+            borderaxespad=0,
+        )
 
     axres.axhline(0, color="0.4", linestyle="--", linewidth=1, zorder=1)
     axres.set_ylabel(r"Residual ($\sigma$)")
