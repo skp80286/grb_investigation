@@ -61,6 +61,11 @@ from print_params import (
 )
 from priors import priors_map, priors_generic
 from lc_plot_settings import lc_plot_settings_default, lc_plot_settings_map
+from plot_afterglow_lc import (
+    LC_PLOT_CONFIG_FILENAME,
+    build_lc_plot_config,
+    write_lc_plot_config,
+)
 
 from mpi4py import MPI
 
@@ -74,14 +79,20 @@ def params_for_jetsimpy_model(params):
     """Copy params for model().
 
     Sets ``spreading`` from ``--spreading``, ``ssc`` from ``--ssc``, ``kn``
-    from ``--kn``, and ``use_ul`` from ``--use_ul`` (each 0 or 1). With
-    ``--use_ksi``, sets logthv from logksi + logthc (thv = xi * thc).
+    from ``--kn``, reverse-shock flags from ``--rvs`` / ``--rvs-ssc`` /
+    ``--rvs-kn``, engine duration ``tau`` from ``--tau``, and ``use_ul`` from
+    ``--use_ul`` (flags as 0 or 1). With ``--use_ksi``, sets logthv from
+    logksi + logthc (thv = xi * thc).
     """
 
     p = dict(params)
     p["spreading"] = int(args.spreading)
     p["ssc"] = int(args.ssc)
     p["kn"] = int(args.kn)
+    p["rvs"] = int(args.rvs)
+    p["rvs_ssc"] = int(args.rvs_ssc)
+    p["rvs_kn"] = int(args.rvs_kn)
+    p["tau"] = float(args.tau)
     p["use_ul"] = int(args.use_ul)
     p.pop("logsigsys", None)
 
@@ -287,7 +298,7 @@ def load_observations(
     err = np.where(obs_flux > 0, obs_flux_err / obs_flux, np.inf)
     err = np.where(err <= 0, np.finfo(float).tiny, err)
     logdet = np.sum(np.log(2.0 * np.pi * err**2))
-    print(f"logdet: {logdet}")
+    # print(f"logdet: {logdet}")
 
     obs_weights = np.ones(len(obs_flux), dtype=float)
     if use_band_weights and equal_band_weights:
@@ -601,6 +612,42 @@ parser.add_argument(
         "Thomson cross-section."
     ),
 )
+parser.add_argument(
+    "--rvs",
+    action=argparse.BooleanOptionalAction,
+    default=False,
+    help=(
+        "Enable reverse-shock emission in VegasAfterglow. "
+        "Use --no-rvs to leave it off (default). Ignored for jetsimpy."
+    ),
+)
+parser.add_argument(
+    "--rvs-ssc",
+    action=argparse.BooleanOptionalAction,
+    default=False,
+    help=(
+        "Enable reverse-shock synchrotron self-Compton in VegasAfterglow "
+        "(implies --rvs). Use --no-rvs-ssc to leave it off (default)."
+    ),
+)
+parser.add_argument(
+    "--rvs-kn",
+    action=argparse.BooleanOptionalAction,
+    default=True,
+    help=(
+        "Klein-Nishina corrections for reverse-shock SSC (default on when "
+        "--rvs-ssc is set). Use --no-rvs-kn for Thomson RS SSC."
+    ),
+)
+parser.add_argument(
+    "--tau",
+    type=float,
+    default=1.0,
+    help=(
+        "Central-engine duration in seconds for VegasAfterglow "
+        "(jet duration; important for the reverse shock). Default: 1."
+    ),
+)
 parser.add_argument("--livepoints", type=int, default=500)
 parser.add_argument("--label", type=str, default="")
 parser.add_argument("--obsfile", type=str, default="multinest_EP/mcmc_df_trunc.csv")
@@ -813,6 +860,10 @@ logger.info("Afterglow library: %s", args.library)
 logger.info("Vegas jet spreading: %s", args.spreading)
 logger.info("Vegas inverse Compton cooling (ssc): %s", args.ssc)
 logger.info("Vegas Klein-Nishina corrections (kn): %s", args.kn)
+logger.info("Vegas reverse shock (rvs): %s", args.rvs or args.rvs_ssc)
+logger.info("Vegas reverse-shock SSC (rvs_ssc): %s", args.rvs_ssc)
+logger.info("Vegas reverse-shock KN (rvs_kn): %s", args.rvs_kn)
+logger.info("Vegas engine duration tau: %s s", args.tau)
 
 # setup for the params
 """
@@ -1070,7 +1121,7 @@ if rank == 0:  # Only one process does the analysis
 
     bic = astropy.stats.bayesian_info_criterion(lnZ, n_params, num_obs)
     logger.info(
-        f"logdet={logdet:.4f}, lnZ={lnZ:.4f} lnZErr={lnZErr:.4f}, n_params={n_params:.4f}, num_obs={num_obs}, BIC={bic:.4f}"
+        f"lnZ={lnZ:.4f} lnZErr={lnZErr:.4f}, n_params={n_params:.4f}, num_obs={num_obs}, BIC={bic:.4f}"
     )
 
     # Get the best-fit parameters (highest likelihood point)
@@ -1156,6 +1207,10 @@ if rank == 0:  # Only one process does the analysis
     median_params["spreading"] = int(args.spreading)
     median_params["ssc"] = int(args.ssc)
     median_params["kn"] = int(args.kn)
+    median_params["rvs"] = int(args.rvs)
+    median_params["rvs_ssc"] = int(args.rvs_ssc)
+    median_params["rvs_kn"] = int(args.rvs_kn)
+    median_params["tau"] = float(args.tau)
     median_params["use_ul"] = int(args.use_ul)
     # params['logepse']=-1
     # params['loglf']=np.log10(200.0)
@@ -1181,6 +1236,39 @@ if rank == 0:  # Only one process does the analysis
         ),
     )
 
+    median_plot_params = params_for_jetsimpy_model(median_params)
+    lc_config_path = os.path.join(basedir, LC_PLOT_CONFIG_FILENAME)
+    write_lc_plot_config(
+        lc_config_path,
+        build_lc_plot_config(
+            median_plot_params,
+            args.fullobsfile,
+            library=args.library,
+            outdir=basedir,
+            lc_plot_settings=args.lc_plot_settings,
+            hide_z_text=args.hide_z_text,
+            meta={
+                "label": args.label,
+                "parameter_source": "median",
+                "obsfile": args.obsfile,
+                "jetType": args.jetType,
+                "use_ksi": bool(args.use_ksi),
+                "spreading": bool(args.spreading),
+                "ssc": bool(args.ssc),
+                "kn": bool(args.kn),
+                "rvs": bool(args.rvs),
+                "rvs_ssc": bool(args.rvs_ssc),
+                "rvs_kn": bool(args.rvs_kn),
+                "tau": float(args.tau),
+                "use_ul": bool(args.use_ul),
+                "priors": args.priors,
+                "log_evidence": float(lnZ),
+                "log_evidence_err": float(lnZErr),
+            },
+        ),
+    )
+    logger.info("Wrote light-curve plot config: %s", lc_config_path)
+
     sig3_params = []
     # for i in np.random.randint(len(sig3_flat_samples), size=50):
     # for sample in len(flat_samples):
@@ -1193,6 +1281,10 @@ if rank == 0:  # Only one process does the analysis
         params["spreading"] = int(args.spreading)
         params["ssc"] = int(args.ssc)
         params["kn"] = int(args.kn)
+        params["rvs"] = int(args.rvs)
+        params["rvs_ssc"] = int(args.rvs_ssc)
+        params["rvs_kn"] = int(args.rvs_kn)
+        params["tau"] = float(args.tau)
         params["use_ul"] = int(args.use_ul)
         # params['logepse']=-1
         # params['loglf']=np.log10(200.0)
@@ -1206,7 +1298,7 @@ if rank == 0:  # Only one process does the analysis
 
     logger.info("Evaluating model curves for plotting from median parameters")
     plot_data = compute_plot_data(
-        params_for_jetsimpy_model(median_params),
+        median_plot_params,
         sig3_params,
         args.fullobsfile,
         lc_plot_settings["xlim"],
@@ -1220,9 +1312,44 @@ if rank == 0:  # Only one process does the analysis
     bestfit_model_params = dict(median_params)
     for i, value in enumerate(bestfit_params["parameters"]):
         bestfit_model_params[param_names[i]] = value
+    bestfit_plot_params = params_for_jetsimpy_model(bestfit_model_params)
+    bestfit_lc_config_path = os.path.join(basedir, "lc_plot_config_bestfit.json")
+    write_lc_plot_config(
+        bestfit_lc_config_path,
+        build_lc_plot_config(
+            bestfit_plot_params,
+            args.fullobsfile,
+            library=args.library,
+            outdir=basedir,
+            lc_plot_settings=args.lc_plot_settings,
+            name_suffix="bestfit",
+            hide_z_text=args.hide_z_text,
+            meta={
+                "label": args.label,
+                "parameter_source": "bestfit",
+                "obsfile": args.obsfile,
+                "jetType": args.jetType,
+                "use_ksi": bool(args.use_ksi),
+                "spreading": bool(args.spreading),
+                "ssc": bool(args.ssc),
+                "kn": bool(args.kn),
+                "rvs": bool(args.rvs),
+                "rvs_ssc": bool(args.rvs_ssc),
+                "rvs_kn": bool(args.rvs_kn),
+                "tau": float(args.tau),
+                "use_ul": bool(args.use_ul),
+                "priors": args.priors,
+                "log_evidence": float(lnZ),
+                "log_evidence_err": float(lnZErr),
+                "log_likelihood": float(bestfit_params["log_likelihood"]),
+            },
+        ),
+    )
+    logger.info("Wrote best-fit light-curve plot config: %s", bestfit_lc_config_path)
+
     logger.info("Evaluating model curves for plotting from best-fit parameters")
     bestfit_plot_data = compute_plot_data(
-        params_for_jetsimpy_model(bestfit_model_params),
+        bestfit_plot_params,
         sig3_params,
         args.fullobsfile,
         lc_plot_settings["xlim"],

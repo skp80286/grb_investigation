@@ -59,6 +59,11 @@ from afterglow_plot import (
     spectrum_plot,
 )
 from lc_plot_settings import lc_plot_settings_default, lc_plot_settings_map
+from plot_afterglow_lc import (
+    LC_PLOT_CONFIG_FILENAME,
+    build_lc_plot_config,
+    write_lc_plot_config,
+)
 from print_params import (
     analyze_parameter_constraints,
     format_dict_table,
@@ -292,7 +297,20 @@ def load_observations(
     return obs_time_s, obs_nu, obs_flux, obs_flux_err, bands, detections, weights
 
 
-def params_for_vegas(params, jet_type, redshift, spreading, ssc, kn, use_ksi, use_ul):
+def params_for_vegas(
+    params,
+    jet_type,
+    redshift,
+    spreading,
+    ssc,
+    kn,
+    use_ksi,
+    use_ul,
+    rvs=False,
+    rvs_ssc=False,
+    rvs_kn=True,
+    tau=1.0,
+):
     """Copy sampled parameters into the dict afterglow_model.model expects."""
     p = dict(params)
     p["jetType"] = jet_type
@@ -300,6 +318,10 @@ def params_for_vegas(params, jet_type, redshift, spreading, ssc, kn, use_ksi, us
     p["spreading"] = int(spreading)
     p["ssc"] = int(ssc)
     p["kn"] = int(kn)
+    p["rvs"] = int(rvs)
+    p["rvs_ssc"] = int(rvs_ssc)
+    p["rvs_kn"] = int(rvs_kn)
+    p["tau"] = float(tau)
     p["use_ul"] = int(use_ul)
     if use_ksi:
         if "logksi" in p:
@@ -323,11 +345,26 @@ def vegas_afterglow(time, **params):
     spreading = params.pop("spreading")
     ssc = params.pop("ssc")
     kn = params.pop("kn")
+    rvs = params.pop("rvs", False)
+    rvs_ssc = params.pop("rvs_ssc", False)
+    rvs_kn = params.pop("rvs_kn", True)
+    tau = params.pop("tau", 1.0)
     use_ksi = bool(params.pop("use_ksi"))
     use_ul = bool(params.pop("use_ul"))
     params.pop("output_format", None)
     physical = params_for_vegas(
-        params, jet_type, redshift, spreading, ssc, kn, use_ksi, use_ul
+        params,
+        jet_type,
+        redshift,
+        spreading,
+        ssc,
+        kn,
+        use_ksi,
+        use_ul,
+        rvs=rvs,
+        rvs_ssc=rvs_ssc,
+        rvs_kn=rvs_kn,
+        tau=tau,
     )
     time_s = np.asarray(time, dtype=float) * day_to_s
     try:
@@ -551,13 +588,37 @@ def posterior_draws(result, n_draws, rng):
 
 
 def assemble_params(
-    values, search_keys, fixed, jet_type, redshift, spreading, ssc, kn, use_ksi, use_ul
+    values,
+    search_keys,
+    fixed,
+    jet_type,
+    redshift,
+    spreading,
+    ssc,
+    kn,
+    use_ksi,
+    use_ul,
+    rvs=False,
+    rvs_ssc=False,
+    rvs_kn=True,
+    tau=1.0,
 ):
     params = dict(fixed)
     for key, value in zip(search_keys, values):
         params[key] = float(value)
     return params_for_vegas(
-        params, jet_type, redshift, spreading, ssc, kn, use_ksi, use_ul
+        params,
+        jet_type,
+        redshift,
+        spreading,
+        ssc,
+        kn,
+        use_ksi,
+        use_ul,
+        rvs=rvs,
+        rvs_ssc=rvs_ssc,
+        rvs_kn=rvs_kn,
+        tau=tau,
     )
 
 
@@ -631,6 +692,39 @@ def parse_args(argv=None):
             "VegasAfterglow (default). Requires SSC. Use --no-kn for the "
             "Thomson cross-section."
         ),
+    )
+    parser.add_argument(
+        "--rvs",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Enable reverse-shock emission in VegasAfterglow. "
+            "Use --no-rvs to leave it off (default)."
+        ),
+    )
+    parser.add_argument(
+        "--rvs-ssc",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Enable reverse-shock synchrotron self-Compton "
+            "(implies --rvs). Off by default."
+        ),
+    )
+    parser.add_argument(
+        "--rvs-kn",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Klein-Nishina corrections for reverse-shock SSC (default on). "
+            "Use --no-rvs-kn for Thomson RS SSC."
+        ),
+    )
+    parser.add_argument(
+        "--tau",
+        type=float,
+        default=1.0,
+        help="Central-engine duration [s] for VegasAfterglow (default: 1).",
     )
     parser.add_argument("--livepoints", type=int, default=500)
     parser.add_argument("--label", type=str, default="")
@@ -841,6 +935,10 @@ def main(argv=None):
     logger.info("Vegas jet spreading: %s", args.spreading)
     logger.info("Vegas inverse Compton cooling (ssc): %s", args.ssc)
     logger.info("Vegas Klein-Nishina corrections (kn): %s", args.kn)
+    logger.info("Vegas reverse shock (rvs): %s", args.rvs or args.rvs_ssc)
+    logger.info("Vegas reverse-shock SSC (rvs_ssc): %s", args.rvs_ssc)
+    logger.info("Vegas reverse-shock KN (rvs_kn): %s", args.rvs_kn)
+    logger.info("Vegas engine duration tau: %s s", args.tau)
     logger.info(
         "Luminosity distance at z=%.4f: %.4f Mpc",
         args.redshift,
@@ -942,6 +1040,10 @@ def main(argv=None):
                 "spreading": args.spreading,
                 "ssc": args.ssc,
                 "kn": args.kn,
+                "rvs": args.rvs,
+                "rvs_ssc": args.rvs_ssc,
+                "rvs_kn": args.rvs_kn,
+                "tau": args.tau,
                 "use_ksi": args.use_ksi,
                 "use_ul": args.use_ul,
             }
@@ -970,6 +1072,10 @@ def main(argv=None):
             spreading=bool(args.spreading),
             ssc=bool(args.ssc),
             kn=bool(args.kn),
+            rvs=bool(args.rvs),
+            rvs_ssc=bool(args.rvs_ssc),
+            rvs_kn=bool(args.rvs_kn),
+            tau=float(args.tau),
             use_ksi=bool(args.use_ksi),
             use_ul=bool(args.use_ul),
             obsfile=os.path.abspath(args.obsfile),
@@ -1029,6 +1135,12 @@ def main(argv=None):
 
     logger.info(format_dict_table(fixed, "Fixed parameters"))
     median_values = medians.to_numpy(dtype=float)
+    vegas_flag_kwargs = dict(
+        rvs=args.rvs,
+        rvs_ssc=args.rvs_ssc,
+        rvs_kn=args.rvs_kn,
+        tau=args.tau,
+    )
     median_physical = assemble_params(
         median_values,
         search,
@@ -1040,6 +1152,7 @@ def main(argv=None):
         args.kn,
         args.use_ksi,
         args.use_ul,
+        **vegas_flag_kwargs,
     )
     rel_sigma_params = {name: float(value) for name, value in zip(search, rel_sigma)}
     posterior_samples = result.posterior[search].to_numpy(dtype=float)
@@ -1071,6 +1184,7 @@ def main(argv=None):
         args.kn,
         args.use_ksi,
         args.use_ul,
+        **vegas_flag_kwargs,
     )
     with open(
         os.path.join(basedir, "redback_vegas_params.json"), "w", encoding="utf-8"
@@ -1091,6 +1205,57 @@ def main(argv=None):
             indent=2,
         )
 
+    lc_config_meta = {
+        "label": args.label,
+        "obsfile": args.obsfile,
+        "jetType": args.jetType,
+        "use_ksi": bool(args.use_ksi),
+        "spreading": bool(args.spreading),
+        "ssc": bool(args.ssc),
+        "kn": bool(args.kn),
+        "rvs": bool(args.rvs),
+        "rvs_ssc": bool(args.rvs_ssc),
+        "rvs_kn": bool(args.rvs_kn),
+        "tau": float(args.tau),
+        "use_ul": bool(args.use_ul),
+        "priors": args.priors,
+        "log_evidence": float(lnZ),
+        "log_evidence_err": float(lnZ_err),
+    }
+    lc_config_path = os.path.join(basedir, LC_PLOT_CONFIG_FILENAME)
+    write_lc_plot_config(
+        lc_config_path,
+        build_lc_plot_config(
+            median_physical,
+            args.fullobsfile,
+            library="vegas",
+            outdir=basedir,
+            lc_plot_settings=args.lc_plot_settings,
+            hide_z_text=args.hide_z_text,
+            meta={**lc_config_meta, "parameter_source": "median"},
+        ),
+    )
+    logger.info("Wrote light-curve plot config: %s", lc_config_path)
+    bestfit_lc_config_path = os.path.join(basedir, "lc_plot_config_bestfit.json")
+    write_lc_plot_config(
+        bestfit_lc_config_path,
+        build_lc_plot_config(
+            best_physical,
+            args.fullobsfile,
+            library="vegas",
+            outdir=basedir,
+            lc_plot_settings=args.lc_plot_settings,
+            name_suffix="bestfit",
+            hide_z_text=args.hide_z_text,
+            meta={
+                **lc_config_meta,
+                "parameter_source": "bestfit",
+                "log_likelihood": float(best_row["log_likelihood"]),
+            },
+        ),
+    )
+    logger.info("Wrote best-fit light-curve plot config: %s", bestfit_lc_config_path)
+
     trace_params = [
         assemble_params(
             row,
@@ -1103,6 +1268,7 @@ def main(argv=None):
             args.kn,
             args.use_ksi,
             args.use_ul,
+            **vegas_flag_kwargs,
         )
         for row in traces
     ]

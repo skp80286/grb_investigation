@@ -330,7 +330,16 @@ def lc_plot(
     gs = fig.add_gridspec(2, 1, height_ratios=[1.0, 0.2], hspace=0.05)
     ax = fig.add_subplot(gs[0])
 
-    # plot the model curves saved from jetsimpy
+    # Component styles (VegasAfterglow FS-SSC / RS / RS-SSC). Same colour as
+    # the band total; dotted lines. Legend proxies are added once below.
+    _COMPONENT_STYLE = {
+        "fwd_ssc": {"label": "FS SSC", "linestyle": ":", "alpha": 0.85},
+        "rvs_sync": {"label": "RS", "linestyle": ":", "alpha": 0.75},
+        "rvs_ssc": {"label": "RS SSC", "linestyle": ":", "alpha": 0.65},
+    }
+    components_present = set()
+
+    # plot the model curves saved from jetsimpy / vegas
     for curve in light_curves:
         band = curve["band"]
         multiplier = band_multipliers[band]
@@ -363,6 +372,24 @@ def lc_plot(
             color=resolved_band_colors[band],
             alpha=1,
         )
+
+        for key, style in _COMPONENT_STYLE.items():
+            comps = curve.get("components") or {}
+            if key not in comps:
+                continue
+            Fnu_comp = np.asarray(comps[key], dtype=float)
+            if not np.any(np.isfinite(Fnu_comp) & (Fnu_comp > 0)):
+                continue
+            ax.plot(
+                t,
+                Fnu_comp * multiplier,
+                linewidth=1.0,
+                linestyle=style["linestyle"],
+                color=resolved_band_colors[band],
+                alpha=style["alpha"],
+                zorder=2,
+            )
+            components_present.add(key)
 
     # plot the actual observations
     for curve in light_curves:
@@ -446,8 +473,24 @@ def lc_plot(
 
     # Create text content with all Z dictionary values
     z_text = ""
+    _skip_param_keys = {
+        "specType",
+        "z",
+        "E0",
+        "spreading",
+        "ssc",
+        "kn",
+        "rvs",
+        "rvs_shock",
+        "rvs_ssc",
+        "rvs_kn",
+        "use_ul",
+        "tau",
+        "duration",
+        "resolutions",
+    }
     for key, value in median_params.items():
-        if key in ["specType", "z", "E0"]:
+        if key in _skip_param_keys:
             continue
             # Skip function objects, just show the key
             # z_text += f"{key}: {type(value).__name__}\n"
@@ -491,6 +534,19 @@ def lc_plot(
     # ax.text(0.2, 0.02, marker_text, transform=ax.transAxes,
     #        bbox=dict(boxstyle="round,pad=0.5", facecolor="white", alpha=0.9, edgecolor="black"),
     #        verticalalignment='bottom', fontsize=10, fontfamily='monospace')
+
+    for key, style in _COMPONENT_STYLE.items():
+        if key not in components_present:
+            continue
+        ax.plot(
+            [],
+            [],
+            color="black",
+            linestyle=style["linestyle"],
+            linewidth=1.2,
+            alpha=style["alpha"],
+            label=style["label"],
+        )
 
     ax_leg = fig.add_subplot(gs[1])
     ax_leg.set_axis_off()

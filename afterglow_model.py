@@ -222,6 +222,8 @@ def _vegas_jet(params):
     """Map jetType / thc / e0 / lf / s onto a VegasAfterglow jet.
 
     Lateral spreading follows ``params['spreading']`` (default False).
+    Engine duration ``params['tau']`` (or ``duration``) defaults to 1 s; it
+    matters when a reverse shock is enabled.
     """
     from VegasAfterglow import GaussianJet, PowerLawJet, TophatJet
 
@@ -229,37 +231,87 @@ def _vegas_jet(params):
     E_iso = params["e0"]
     Gamma0 = params["lf"]
     spreading = bool(params.get("spreading", True))
+    duration = float(params.get("tau", params.get("duration", 1.0)))
     jet_type = str(params["jetType"]).lower()
+    common = dict(
+        theta_c=theta_c,
+        E_iso=E_iso,
+        Gamma0=Gamma0,
+        spreading=spreading,
+        duration=duration,
+    )
     if jet_type == "gaussian":
-        return GaussianJet(theta_c, E_iso, Gamma0, spreading=spreading)
+        return GaussianJet(**common)
     if jet_type == "powerlaw":
         s = params["s"]
-        return PowerLawJet(theta_c, E_iso, Gamma0, s, s, spreading=spreading)
-    return TophatJet(theta_c, E_iso, Gamma0, spreading=spreading)
+        return PowerLawJet(**common, k_e=s, k_g=s)
+    return TophatJet(**common)
+
+
+def _vegas_rvs_enabled(params):
+    """True when reverse-shock radiation should be included."""
+    if params.get("rvs_ssc"):
+        return True
+    return bool(params.get("rvs", params.get("rvs_shock", False)))
+
+
+def _vegas_radiation(params, *, reverse=False):
+    """Build a VegasAfterglow ``Radiation`` for forward or reverse shock."""
+    from VegasAfterglow import Radiation
+
+    if reverse:
+        eps_e = params.get("epse_r", params.get("eps_e_r", params["epse"]))
+        eps_B = params.get("epsb_r", params.get("eps_B_r", params["epsb"]))
+        p = params.get("p_r", params["p"])
+        xi_e = params.get(
+            "xi_e_r", params.get("xie_r", params.get("xi_e", params.get("xie", 1.0)))
+        )
+        ssc = bool(params.get("rvs_ssc", False))
+        kn = bool(params.get("rvs_kn", params.get("kn", False))) if ssc else False
+    else:
+        eps_e = params["epse"]
+        eps_B = params["epsb"]
+        p = params["p"]
+        xi_e = params.get("xi_e", params.get("xie", 1.0))
+        ssc = bool(params.get("ssc", False))
+        kn = bool(params.get("kn", False)) if ssc else False
+    return Radiation(
+        eps_e=float(eps_e),
+        eps_B=float(eps_B),
+        p=float(p),
+        xi_e=float(xi_e),
+        ssc=ssc,
+        kn=kn,
+    )
 
 
 def _build_vegas_model(params):
     """VegasAfterglow model. ``params`` must already be expanded to physical keys.
 
-    ``params['ssc']`` turns on synchrotron self-Compton, including inverse
-    Compton cooling of the electrons. ``params['kn']`` adds Klein-Nishina
-    corrections to that calculation. Missing values leave both off.
+    ``params['ssc']`` / ``params['kn']`` control forward-shock SSC and
+    Klein-Nishina corrections. ``params['rvs']`` (or ``rvs_shock``) adds a
+    reverse shock; ``params['rvs_ssc']`` / ``params['rvs_kn']`` control RS SSC.
+    Reverse-shock microphysics defaults to the forward-shock values unless
+    ``epse_r`` / ``epsb_r`` / ``p_r`` / ``xi_e_r`` are set.
     """
-    from VegasAfterglow import Model, Observer, Radiation
+    from VegasAfterglow import Model, Observer
 
     dl_cm = cosmo.luminosity_distance(params["z"]).to("cm").value
-    return Model(
+    rvs_rad = _vegas_radiation(params, reverse=True) if _vegas_rvs_enabled(params) else None
+    # Denser default grid when the reverse shock is on (matches VegasAfterglow docs).
+    resolutions = params.get("resolutions")
+    if resolutions is None and rvs_rad is not None:
+        resolutions = (0.06, 0.2, 10)
+    kwargs = dict(
         jet=_vegas_jet(params),
         medium=_vegas_medium(params["n0"], params["A"], params.get("k_m", 2.0)),
         observer=Observer(lumi_dist=dl_cm, z=params["z"], theta_obs=params["thv"]),
-        fwd_rad=Radiation(
-            eps_e=params["epse"],
-            eps_B=params["epsb"],
-            p=params["p"],
-            ssc=bool(params.get("ssc", False)),
-            kn=bool(params.get("kn", False)),
-        ),
+        fwd_rad=_vegas_radiation(params, reverse=False),
+        rvs_rad=rvs_rad,
     )
+    if resolutions is not None:
+        kwargs["resolutions"] = tuple(resolutions)
+    return Model(**kwargs)
 
 
 def _broadcast_time_frequency(obs_time, obs_nu):
@@ -280,12 +332,20 @@ def _broadcast_time_frequency(obs_time, obs_nu):
     return times.reshape(-1), nus.reshape(-1), scalar, times.shape
 
 
-def _vegas_flux_density_mjy(obs_time, obs_nu, params):
-    """Synchrotron F_ν in mJy. ``params`` must already be expanded.
+def _vegas_unsort_trim(values_sorted, order, n_obs):
+    """Undo the time-sort used for Vegas calls and drop anchor padding."""
+    values_all = np.empty(order.size, dtype=float)
+    values_all[order] = np.asarray(values_sorted, dtype=float).reshape(-1)
+    return values_all[:n_obs]
 
-    VegasAfterglow sizes its internal time grid from the requested times, so a
-    narrow or sparse request gives wrong (sometimes zero) fluxes. Every call is
-    therefore padded with ``_VEGAS_ANCHOR_TIMES`` and the padding is discarded.
+
+def _vegas_evaluate_flux(obs_time, obs_nu, params, *, components=False):
+    """Evaluate VegasAfterglow fluxes in mJy.
+
+    Returns the total flux array shaped like the broadcast ``(t, nu)`` request.
+    When ``components`` is True, also returns a dict of component arrays
+    (``fwd_sync``, ``fwd_ssc``, ``rvs_sync``, ``rvs_ssc``) in mJy; missing
+    pieces are omitted.
     """
     times, nus, scalar, shape = _broadcast_time_frequency(obs_time, obs_nu)
     vegas_model = _build_vegas_model(params)
@@ -294,18 +354,90 @@ def _vegas_flux_density_mjy(obs_time, obs_nu, params):
     all_nus = np.concatenate([nus, np.full(_VEGAS_ANCHOR_TIMES.size, nus[0])])
     order = np.argsort(all_times, kind="mergesort")
     if np.unique(nus).size == 1:
-        grid = vegas_model.flux_density_grid(all_times[order], np.array([nus[0]]))
-        fnu_sorted = np.asarray(grid.total, dtype=float).reshape(-1)
+        flux = vegas_model.flux_density_grid(all_times[order], np.array([nus[0]]))
     else:
-        paired = vegas_model.flux_density(all_times[order], all_nus[order])
-        fnu_sorted = np.asarray(paired.total, dtype=float).reshape(-1)
-    fnu_all = np.empty(all_times.size, dtype=float)
-    fnu_all[order] = fnu_sorted
-    fnu = fnu_all[:n_obs] / _MJY_PER_CGS_FNU
+        flux = vegas_model.flux_density(all_times[order], all_nus[order])
+
+    total = _vegas_unsort_trim(flux.total, order, n_obs) / _MJY_PER_CGS_FNU
     if scalar:
-        return fnu.reshape(())
-    # logger.info(f"_vegas_flux_density_mjy returning: {fnu}")
-    return fnu.reshape(shape)
+        total = total.reshape(())
+    else:
+        total = total.reshape(shape)
+
+    if not components:
+        return total
+
+    out = {}
+    for shock_name, shock in (("fwd", flux.fwd), ("rvs", flux.rvs)):
+        if shock is None:
+            continue
+        for part in ("sync", "ssc"):
+            if not hasattr(shock, part):
+                continue
+            arr = getattr(shock, part)
+            if arr is None:
+                continue
+            vals = _vegas_unsort_trim(arr, order, n_obs) / _MJY_PER_CGS_FNU
+            if scalar:
+                vals = vals.reshape(())
+            else:
+                vals = vals.reshape(shape)
+            out[f"{shock_name}_{part}"] = vals
+    return total, out
+
+
+def _vegas_flux_density_mjy(obs_time, obs_nu, params):
+    """Synchrotron F_ν in mJy. ``params`` must already be expanded.
+
+    VegasAfterglow sizes its internal time grid from the requested times, so a
+    narrow or sparse request gives wrong (sometimes zero) fluxes. Every call is
+    therefore padded with ``_VEGAS_ANCHOR_TIMES`` and the padding is discarded.
+    """
+    return _vegas_evaluate_flux(obs_time, obs_nu, params, components=False)
+
+
+def vegas_component_light_curves(lc_times, filt_freqs, params):
+    """Median-band light curves for FS-SSC / RS / RS-SSC components (mJy).
+
+    ``params`` may still use log-prefixed keys. Returns
+    ``{band: {fwd_ssc|rvs_sync|rvs_ssc: array}}`` for components that exist
+    and are enabled. Host extinction is applied; host flux is not added.
+    """
+    p = copy.deepcopy(params)
+    _expand_jetsimpy_params_inplace(p)
+    want_fwd_ssc = bool(p.get("ssc", False))
+    want_rvs = _vegas_rvs_enabled(p)
+    want_rvs_ssc = bool(p.get("rvs_ssc", False))
+    if not (want_fwd_ssc or want_rvs or want_rvs_ssc):
+        return {}
+
+    bands = [band for band, _nu in sorted(filt_freqs.items(), key=lambda x: -x[1])]
+    result = {}
+    for band in bands:
+        nu = filt_freqs[band]
+        try:
+            _total, comps = _vegas_evaluate_flux(
+                lc_times, [nu], p, components=True
+            )
+        except Exception as exc:
+            logger.error("vegas components failed for band %s: %s", band, exc)
+            continue
+        band_comps = {}
+        if want_fwd_ssc and "fwd_ssc" in comps:
+            band_comps["fwd_ssc"] = _apply_host_extinction(
+                comps["fwd_ssc"], nu, p
+            )
+        if want_rvs and "rvs_sync" in comps:
+            band_comps["rvs_sync"] = _apply_host_extinction(
+                comps["rvs_sync"], nu, p
+            )
+        if want_rvs_ssc and "rvs_ssc" in comps:
+            band_comps["rvs_ssc"] = _apply_host_extinction(
+                comps["rvs_ssc"], nu, p
+            )
+        if band_comps:
+            result[band] = band_comps
+    return result
 
 
 def _jetsimpy_flux_density_mjy(obs_time, obs_nu, params):
@@ -770,6 +902,12 @@ def compute_plot_data(
             band, tag = future_map[fut]
             precomputed[(band, tag)] = fut.result()
 
+    component_lcs = {}
+    if library == "vegas":
+        component_lcs = vegas_component_light_curves(
+            lc_times, filt_freqs, median_params
+        )
+
     light_curves = []
     for band in bands:
         sample_fluxes = (
@@ -777,14 +915,15 @@ def compute_plot_data(
             if sample_params
             else np.empty((0, len(lc_times)))
         )
-        light_curves.append(
-            {
-                "band": band,
-                "nu": filt_freqs[band],
-                "median_flux": precomputed[(band, "median")],
-                "sample_fluxes": sample_fluxes,
-            }
-        )
+        entry = {
+            "band": band,
+            "nu": filt_freqs[band],
+            "median_flux": precomputed[(band, "median")],
+            "sample_fluxes": sample_fluxes,
+        }
+        if band in component_lcs:
+            entry["components"] = component_lcs[band]
+        light_curves.append(entry)
 
     checkpoints = []
     flux_times_days = list(flux_times_days)
