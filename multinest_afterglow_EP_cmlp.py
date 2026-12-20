@@ -93,6 +93,8 @@ def params_for_jetsimpy_model(params):
     p["rvs_ssc"] = int(args.rvs_ssc)
     p["rvs_kn"] = int(args.rvs_kn)
     p["tau"] = float(args.tau)
+    if args.resolutions is not None:
+        p["resolutions"] = tuple(float(x) for x in args.resolutions)
     p["use_ul"] = int(args.use_ul)
     p.pop("logsigsys", None)
 
@@ -648,6 +650,19 @@ parser.add_argument(
         "(jet duration; important for the reverse shock). Default: 1."
     ),
 )
+parser.add_argument(
+    "--resolutions",
+    type=float,
+    nargs=3,
+    default=None,
+    metavar=("PHI", "THETA", "T"),
+    help=(
+        "VegasAfterglow grid resolution (phi_ppd, theta_ppd, t_ppd); "
+        "larger values = finer grid. Default: library default, or "
+        "(0.06, 0.2, 10) when --rvs/--rvs-ssc is set. Example for a finer "
+        "theta grid: --resolutions 0.06 0.5 10"
+    ),
+)
 parser.add_argument("--livepoints", type=int, default=500)
 parser.add_argument("--label", type=str, default="")
 parser.add_argument("--obsfile", type=str, default="multinest_EP/mcmc_df_trunc.csv")
@@ -864,6 +879,10 @@ logger.info("Vegas reverse shock (rvs): %s", args.rvs or args.rvs_ssc)
 logger.info("Vegas reverse-shock SSC (rvs_ssc): %s", args.rvs_ssc)
 logger.info("Vegas reverse-shock KN (rvs_kn): %s", args.rvs_kn)
 logger.info("Vegas engine duration tau: %s s", args.tau)
+logger.info(
+    "Vegas resolutions (phi, theta, t): %s",
+    tuple(args.resolutions) if args.resolutions is not None else "default",
+)
 
 # setup for the params
 """
@@ -1211,6 +1230,8 @@ if rank == 0:  # Only one process does the analysis
     median_params["rvs_ssc"] = int(args.rvs_ssc)
     median_params["rvs_kn"] = int(args.rvs_kn)
     median_params["tau"] = float(args.tau)
+    if args.resolutions is not None:
+        median_params["resolutions"] = tuple(float(x) for x in args.resolutions)
     median_params["use_ul"] = int(args.use_ul)
     # params['logepse']=-1
     # params['loglf']=np.log10(200.0)
@@ -1260,6 +1281,9 @@ if rank == 0:  # Only one process does the analysis
                 "rvs_ssc": bool(args.rvs_ssc),
                 "rvs_kn": bool(args.rvs_kn),
                 "tau": float(args.tau),
+                "resolutions": (
+                    list(args.resolutions) if args.resolutions is not None else None
+                ),
                 "use_ul": bool(args.use_ul),
                 "priors": args.priors,
                 "log_evidence": float(lnZ),
@@ -1285,6 +1309,8 @@ if rank == 0:  # Only one process does the analysis
         params["rvs_ssc"] = int(args.rvs_ssc)
         params["rvs_kn"] = int(args.rvs_kn)
         params["tau"] = float(args.tau)
+        if args.resolutions is not None:
+            params["resolutions"] = tuple(float(x) for x in args.resolutions)
         params["use_ul"] = int(args.use_ul)
         # params['logepse']=-1
         # params['loglf']=np.log10(200.0)
@@ -1337,6 +1363,9 @@ if rank == 0:  # Only one process does the analysis
                 "rvs_ssc": bool(args.rvs_ssc),
                 "rvs_kn": bool(args.rvs_kn),
                 "tau": float(args.tau),
+                "resolutions": (
+                    list(args.resolutions) if args.resolutions is not None else None
+                ),
                 "use_ul": bool(args.use_ul),
                 "priors": args.priors,
                 "log_evidence": float(lnZ),

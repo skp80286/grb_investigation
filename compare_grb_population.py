@@ -8,7 +8,7 @@ high-energy compilation when that burst is listed there. The GBM bcat is
 ``--bcat`` and ``--band-csv``. Figures go to ``results/GRB<name>/population``.
 ``--theta`` is the jet half-opening angle in degrees; without it the Frail
 and Ghirlanda panels are skipped. With no arguments the script runs
-GRB 260924A at z = 3.51 and theta = 1.7 deg.
+GRB 260924A at z = 3.51 and theta = 0.3 deg.
 
 The high-energy sample is the redshift-known compilation in
 ``high_energy_grb.csv`` (redshift, T90, isotropic energy in units of 10^52 erg,
@@ -71,7 +71,7 @@ ROOT = Path(__file__).resolve().parent
 # Running the script with no arguments repeats the GRB 260924A comparison.
 DEFAULT_GRB = "260924A"
 DEFAULT_REDSHIFT = 3.51
-DEFAULT_THETA_DEG = 1.7
+DEFAULT_THETA_DEG = 0.3
 H0 = 67.7
 OM0 = 0.3
 HIGH_ENERGY_CSV = Path("/mnt/nas3_czti/grb_catalog_data/high_energy_grb.csv")
@@ -697,22 +697,25 @@ def _fit_slope(design, ordinate):
     return beta, error
 
 
-def _fit_label(prefix, slope, slope_err, power):
+def _fit_label(prefix, slope, slope_err, power, brief=False):
     """Legend entry giving the fitted index and its uncertainty.
 
     The index is the slope in the coordinates of the fit: log10 of an axis
     when that axis is logarithmic, and the plotted value when it is linear.
+    ``brief`` drops the words "power law" so the entry fits a half-page figure.
     """
     if np.isfinite(slope_err) and slope_err > 0:
         places = int(np.clip(np.ceil(-np.log10(abs(slope_err))) + 1, 0, 4))
         index = rf"${slope:.{places}f} \pm {slope_err:.{places}f}$"
     else:
         index = rf"${slope:.2f}$"
+    if brief:
+        return f"{prefix}index {index}"
     kind = "power law" if power else "fit"
     return f"{prefix}{kind}, index {index}"
 
 
-def add_relation_fit(ax, x, y, xlog, ylog, classes=None):
+def add_relation_fit(ax, x, y, xlog, ylog, classes=None, brief_label=False):
     """Power laws across the full axes, with 1, 2 and 3 sigma bands.
 
     When both a long and a short class are present, the two lines share one
@@ -768,12 +771,12 @@ def add_relation_fit(ax, x, y, xlog, ylog, classes=None):
             continue
         if name == "all":
             band_color = line_color = "#1f4e79"
-            line_label = _fit_label("", slope, slope_err, power)
+            line_label = _fit_label("", slope, slope_err, power, brief=brief_label)
             label_bands = True
         else:
             band_color = CLASS_STYLE[name]["band"]
             line_color = CLASS_STYLE[name]["line"]
-            line_label = _fit_label(f"{CLASS_STYLE[name]['label']} ", slope, slope_err, power)
+            line_label = _fit_label(f"{CLASS_STYLE[name]['label']} ", slope, slope_err, power, brief=brief_label)
             label_bands = False
         _draw_relation(ax, grid, x_line, intercept, slope, sigma, ylog, band_color, line_color, line_label, label_bands)
     if shared:
@@ -1239,9 +1242,9 @@ def _hist_value_text(key, value):
     if key == "T90":
         return rf"$T_{{90}} = {value:.0f}\,\mathrm{{s}}$"
     if key == "fluence":
-        return rf"${_sci(value)}\,\mathrm{{erg\,cm^{{-2}}}}$"
+        return rf"${_sci(value)}$"
     if key == "peak_flux":
-        return rf"${value:.1f}\,\mathrm{{ph\,cm^{{-2}}\,s^{{-1}}}}$"
+        return f"{value:.1f}"
     if key == "Epeak":
         return rf"$E_{{\mathrm{{peak}}}} = {value:.0f}\,\mathrm{{keV}}$"
     if key == "alpha":
@@ -1263,16 +1266,15 @@ def _draw_histogram(ax, sample, value, xlabel, value_text, star_label, log=False
     if edges is None:
         edges = _log_edges(sample, value) if log else _linear_edges(sample, value)
     counts, _, _ = ax.hist(
-        sample, bins=edges, color=POP_COLOR, edgecolor=POP_EDGE, linewidth=0.35, zorder=2,
+        sample, bins=edges, color=POP_COLOR, edgecolor=POP_EDGE, linewidth=0.6, zorder=2,
     )
     if log:
         ax.set_xscale("log")
     rank = _rank_against(sample, value)
-    ax.axvline(rank["median"], color="#4b5563", lw=0.9, ls="--", zorder=3)
-    ax.axvline(value, color="black", lw=1.15, zorder=4)
-    ymax = max(float(counts.max()), 1.0)
-    ax.set_ylim(0.0, ymax * 1.34)
-    ax.plot([value], [ymax * 1.14], marker="*", ms=13, color="black", linestyle="none", zorder=5)
+    ax.axvline(rank["median"], color="#4b5563", lw=1.3, ls="--", zorder=3)
+    ax.axvline(value, color="black", lw=1.6, zorder=4)
+    peak = max(float(counts.max()), 1.0)
+    ax.plot([value], [peak * 1.18], marker="*", ms=16, color="black", linestyle="none", zorder=5)
 
     if log and edges[0] > 0:
         position = (np.log10(value) - np.log10(edges[0])) / (np.log10(edges[-1]) - np.log10(edges[0]))
@@ -1281,19 +1283,20 @@ def _draw_histogram(ax, sample, value, xlabel, value_text, star_label, log=False
     # Keep the label on the side away from the burst, where the axis is empty.
     on_left = position >= 0.5
     if rank["percentile"] >= 95.0 or rank["n_above"] <= 25:
-        place = f"{_ordinal(rank['rank'])} of {rank['n_with_this']:,}\nabove {rank['percentile']:.1f}%"
+        place = f"{_ordinal(rank['rank'])} of {rank['n_with_this']:,}"
     else:
-        place = f"{_ordinal(int(round(rank['percentile'])))} percentile\n{rank['n_above']:,} of {rank['n']:,} higher"
+        place = f"{_ordinal(int(round(rank['percentile'])))} percentile"
     ax.text(
-        0.04 if on_left else 0.96, 0.96,
+        0.04 if on_left else 0.96, 0.97,
         f"{star_label}\n{place}\n{value_text}",
-        transform=ax.transAxes, ha="left" if on_left else "right", va="top", fontsize=7.4,
-        bbox={"boxstyle": "round,pad=0.28", "facecolor": "white", "edgecolor": "0.82", "alpha": 0.94},
+        transform=ax.transAxes, ha="left" if on_left else "right", va="top", fontsize=14,
+        linespacing=1.15,
+        bbox={"boxstyle": "round,pad=0.2", "facecolor": "white", "edgecolor": "0.75", "alpha": 0.94},
         zorder=6,
     )
     ax.set_xlabel(xlabel)
     _style_axes(ax)
-    return rank
+    return rank, peak
 
 
 def _histogram_legend(fig, star_label):
@@ -1303,21 +1306,87 @@ def _histogram_legend(fig, star_label):
         plt.Line2D([0], [0], color="black", lw=1.15, marker="*", ms=9, label=star_label),
     ]
     fig.legend(
-        handles=handles, loc="upper center", ncol=3, frameon=False, fontsize=8.5,
-        bbox_to_anchor=(0.5, 0.955),
+        handles=handles, loc="upper center", ncol=3, frameon=False, fontsize=14,
+        bbox_to_anchor=(0.5, 0.935),
+        handlelength=1.6, columnspacing=1.2,
     )
 
 
 def _apply_plot_style():
+    # Point sizes are for a full-page canvas. Set at half a page they remain about 8 pt.
     plt.rcParams.update({
-        "font.size": 10,
-        "axes.labelsize": 11,
+        "font.size": 15,
+        "axes.labelsize": 16,
+        "axes.titlesize": 17,
+        "xtick.labelsize": 14,
+        "ytick.labelsize": 14,
         "xtick.direction": "in",
         "ytick.direction": "in",
         "font.family": "serif",
         "mathtext.fontset": "dejavuserif",
-        "axes.linewidth": 0.6,
+        "axes.linewidth": 0.9,
     })
+
+
+def _hide_overlapping_xticklabels(fig):
+    """Drop tick labels that cross a panel edge, so joined panels do not share a number."""
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    for ax in fig.axes:
+        span = ax.get_window_extent(renderer)
+        for label in ax.get_xticklabels():
+            if not label.get_visible():
+                continue
+            box = label.get_window_extent(renderer)
+            if box.x0 < span.x0 - 0.5 or box.x1 > span.x1 + 0.5:
+                label.set_visible(False)
+
+
+# Drawn at about half a journal text width (~3.5 in). Point sizes are the
+# sizes on the page when the figure is included at that width.
+RELATION_FIGSIZE = (3.5, 3.05)
+
+
+def _apply_relation_style():
+    """Serif type large enough to read on a half-page-width figure."""
+    plt.rcParams.update({
+        "font.family": "serif",
+        "font.serif": ["DejaVu Serif", "STIXGeneral", "Times New Roman"],
+        "mathtext.fontset": "dejavuserif",
+        "font.size": 10,
+        "axes.labelsize": 11,
+        "axes.titlesize": 11,
+        "xtick.labelsize": 9,
+        "ytick.labelsize": 9,
+        "legend.fontsize": 8,
+        "xtick.direction": "in",
+        "ytick.direction": "in",
+        "axes.linewidth": 0.8,
+        "xtick.major.width": 0.7,
+        "ytick.major.width": 0.7,
+        "xtick.minor.width": 0.45,
+        "ytick.minor.width": 0.45,
+        "xtick.major.size": 3.2,
+        "ytick.major.size": 3.2,
+        "xtick.minor.size": 1.8,
+        "ytick.minor.size": 1.8,
+    })
+
+
+def _relation_legend(ax):
+    """Legend under the axes, so it does not cover the points or widen the figure."""
+    ax.legend(
+        fontsize=8,
+        frameon=False,
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.20),
+        ncol=2,
+        borderpad=0.15,
+        handlelength=1.4,
+        handletextpad=0.35,
+        labelspacing=0.28,
+        columnspacing=0.8,
+    )
 
 
 def plot_property_histograms(output_dir, values, grb_name, high_energy_csv=HIGH_ENERGY_CSV):
@@ -1346,8 +1415,8 @@ def plot_property_histograms(output_dir, values, grb_name, high_energy_csv=HIGH_
 
     observed = (
         ("T90", gbm_long["T90"], True, None, r"$T_{90}$ (s)"),
-        ("fluence", gbm_long["fluence"], True, None, r"Fluence, 10–1000 keV (erg cm$^{-2}$)"),
-        ("peak_flux", gbm_long["peak_flux"], True, None, r"Peak flux, 1024 ms (ph cm$^{-2}$ s$^{-1}$)"),
+        ("fluence", gbm_long["fluence"], True, None, "Fluence\n" + r"(erg cm$^{-2}$)"),
+        ("peak_flux", gbm_long["peak_flux"], True, None, "Peak flux\n" + r"(ph cm$^{-2}$ s$^{-1}$)"),
         ("Epeak", gbm_long["Epeak"], True, None, r"$E_{\mathrm{peak}}$ (keV)"),
         ("alpha", gbm_long["alpha"], False, None, r"$\alpha$"),
         ("beta", gbm_long["beta"], False, None, r"$\beta$"),
@@ -1356,45 +1425,60 @@ def plot_property_histograms(output_dir, values, grb_name, high_energy_csv=HIGH_
     inferred = (
         ("Eiso", eiso, True, None, r"$E_{\mathrm{iso}}$ (erg)"),
         ("Ep", long["Ep"], True, None, r"$E_{\mathrm{p,z}}$ (keV)"),
-        ("Lpeak", luminous["Lpeak"], True, None, r"$L_{\mathrm{peak}}$ (erg s$^{-1}$), GBM peak spectrum"),
+        ("Lpeak", luminous["Lpeak"], True, None, r"$L_{\mathrm{peak}}$ (erg s$^{-1}$)"),
         ("z", long["z"], False, "redshift", r"Redshift $z$"),
     )
 
-    def draw_figure(path, panels, ncols, suptitle, figsize):
+    def draw_figure(path, panels, ncols, suptitle, figsize, footnote=""):
         nrows = int(np.ceil(len(panels) / ncols))
-        fig, axes = plt.subplots(nrows, ncols, figsize=figsize, squeeze=False)
+        fig, axes = plt.subplots(
+            nrows, ncols, figsize=figsize, squeeze=False, sharey="row",
+        )
         ranks = []
+        peaks = {}
         for index, (key, series, log, edges_key, xlabel) in enumerate(panels):
-            ax = axes[index // ncols][index % ncols]
+            row, col = divmod(index, ncols)
+            ax = axes[row][col]
             value = float(values[key][0])
             if key == "Eiso":
                 value *= 1.0e52
             edges = _redshift_edges(series, value) if edges_key == "redshift" else None
-            rank = _draw_histogram(
+            rank, peak = _draw_histogram(
                 ax, series, value, xlabel, _hist_value_text(key, value), star_label,
                 log=log, edges=edges,
             )
             rank["property"] = key
             ranks.append(rank)
-            if index % ncols == 0:
+            peaks[index] = peak
+            if col == 0:
                 ax.set_ylabel("Number of bursts")
+            else:
+                ax.tick_params(labelleft=False)
+        for row in range(nrows):
+            row_peak = max(peaks[i] for i in range(row * ncols, min((row + 1) * ncols, len(panels))))
+            axes[row][0].set_ylim(0.0, row_peak * 1.48)
         _histogram_legend(fig, star_label)
-        fig.suptitle(suptitle, fontsize=12, y=0.995)
-        fig.subplots_adjust(left=0.07, right=0.985, bottom=0.09, top=0.86, hspace=0.42, wspace=0.28)
-        fig.savefig(path, dpi=160)
+        fig.suptitle(suptitle, fontsize=17)
+        fig.subplots_adjust(left=0.10, right=0.985, bottom=0.16, top=0.84, hspace=0.58, wspace=0.0)
+        if footnote:
+            fig.text(0.545, 0.012, footnote, ha="center", va="bottom", fontsize=13)
+        _hide_overlapping_xticklabels(fig)
+        fig.savefig(path, dpi=200)
         plt.close(fig)
         print(f"Wrote {path}")
         return ranks
 
+    # Full-page width. At half a page the type is still about 8 pt.
     observed_ranks = draw_figure(
         output_dir / "hist_observed.png", observed, 3,
         r"Observed properties of long Fermi-GBM bursts ($T_{90} \geq 2$ s)",
-        (11.4, 7.0),
+        (7.2, 7.0),
+        footnote="Fluence and peak flux are 10–1000 keV. The peak flux is the 1024 ms value.",
     )
     inferred_ranks = draw_figure(
         output_dir / "hist_inferred.png", inferred, 2,
         "Inferred properties of redshift-known long bursts",
-        (9.8, 7.0),
+        (7.2, 7.0),
     )
     rows = []
     for kind, ranks in (("observed", observed_ranks), ("inferred", inferred_ranks)):
@@ -1431,22 +1515,27 @@ def _log_errors(value, err):
     return [lower, err]
 
 
-def plot_frail_relation(output_dir, eiso_1e52, eiso_err_lo, eiso_err_hi, theta_deg, grb_label):
-    """E_iso versus jet angle for Frail et al. (2001) and Wang et al. (2018).
+def plot_frail_relation(
+    output_dir, eiso_1e52, eiso_err_lo, eiso_err_hi, theta_deg, grb_label, include_wang=True,
+):
+    """E_iso versus jet angle for Frail et al. (2001), optionally with Wang et al. (2018).
 
     Frail et al. (2001) Table 1 gives the pre-Swift angles, in radians in that
     file. Wang et al. (2018) Table 5 gives the jet-break sample, with angles
-    already in degrees. A power law is fit to every measured angle in the two
-    tables. Frail limits are drawn and left out of the fit. Bursts that appear
+    already in degrees. A power law is fit to every measured angle that is
+    drawn. Frail limits are drawn and left out of the fit. Bursts that appear
     in both papers are drawn twice, once for each measurement. The target burst
-    is placed at its isotropic energy and the supplied jet angle.
+    is placed at its isotropic energy and the supplied jet angle. With
+    ``include_wang`` false the figure is the Frail et al. (2001) sample only.
     """
     frail = pd.read_csv(FRAIL_TABLE, comment="#")
     measured = frail[frail["theta_j"].notna() & frail["theta_j_limit"].fillna("").isin(["", "~"])].copy()
     lower = frail[frail["theta_j_limit"] == ">"].copy()
     upper = frail[frail["theta_j_limit"] == "<"].copy()
-    wang = pd.read_csv(WANG_TABLE, comment="#")
-    wang = wang[wang["theta_j"].notna() & wang["E_gamma_iso"].notna()].copy()
+    wang = None
+    if include_wang:
+        wang = pd.read_csv(WANG_TABLE, comment="#")
+        wang = wang[wang["theta_j"].notna() & wang["E_gamma_iso"].notna()].copy()
 
     def degrees(frame):
         return np.degrees(frame["theta_j"].to_numpy(float))
@@ -1456,14 +1545,20 @@ def plot_frail_relation(output_dir, eiso_1e52, eiso_err_lo, eiso_err_hi, theta_d
 
     frail_theta = degrees(measured)
     frail_energy = erg(measured)
-    wang_theta = wang["theta_j"].to_numpy(float)
-    wang_energy = wang["E_gamma_iso"].to_numpy(float) * 1.0e52
-    wang_theta_err = _log_errors(wang_theta, wang["theta_j_err"].to_numpy(float))
-    wang_energy_err = _log_errors(wang_energy, wang["E_gamma_iso_err"].to_numpy(float) * 1.0e52)
+    if include_wang:
+        wang_theta = wang["theta_j"].to_numpy(float)
+        wang_energy = wang["E_gamma_iso"].to_numpy(float) * 1.0e52
+        wang_theta_err = _log_errors(wang_theta, wang["theta_j_err"].to_numpy(float))
+        wang_energy_err = _log_errors(wang_energy, wang["E_gamma_iso_err"].to_numpy(float) * 1.0e52)
+    else:
+        wang_theta = np.array([], dtype=float)
+        wang_energy = np.array([], dtype=float)
+        wang_theta_err = wang_energy_err = None
 
-    fig, ax = plt.subplots(figsize=(6.4, 4.7))
+    _apply_relation_style()
+    fig, ax = plt.subplots(figsize=RELATION_FIGSIZE)
     ax.scatter(
-        frail_theta, frail_energy, s=36, c=POP_COLOR, edgecolors=POP_EDGE,
+        frail_theta, frail_energy, s=22, c=POP_COLOR, edgecolors=POP_EDGE,
         linewidths=0.4, zorder=3, label=f"Frail et al. (2001) ({len(measured)})",
     )
     for frame, direction in ((lower, 1), (upper, -1)):
@@ -1472,27 +1567,28 @@ def plot_frail_relation(output_dir, eiso_1e52, eiso_err_lo, eiso_err_hi, theta_d
                 "",
                 xy=(theta_value * 10 ** (0.08 * direction), energy),
                 xytext=(theta_value, energy),
-                arrowprops={"arrowstyle": "->", "color": POP_EDGE, "lw": 0.8},
+                arrowprops={"arrowstyle": "->", "color": POP_EDGE, "lw": 0.7},
             )
-            ax.scatter([theta_value], [energy], s=36, facecolors="none", edgecolors=POP_EDGE, linewidths=0.9, zorder=3)
+            ax.scatter([theta_value], [energy], s=22, facecolors="none", edgecolors=POP_EDGE, linewidths=0.7, zorder=3)
     if len(lower) or len(upper):
-        ax.scatter([], [], s=36, facecolors="none", edgecolors=POP_EDGE, linewidths=0.9, label="Limit on " + r"$\theta_j$")
+        ax.scatter([], [], s=22, facecolors="none", edgecolors=POP_EDGE, linewidths=0.7, label="Limit on " + r"$\theta_j$")
 
-    ax.errorbar(
-        wang_theta, wang_energy, xerr=wang_theta_err, yerr=wang_energy_err,
-        fmt="none", ecolor=WANG_EDGE, elinewidth=0.55, capsize=0, alpha=0.55, zorder=2,
-    )
-    ax.scatter(
-        wang_theta, wang_energy, s=28, marker="D", c=WANG_COLOR, edgecolors=WANG_EDGE,
-        linewidths=0.35, zorder=4, label=f"Wang et al. (2018) ({len(wang)})",
-    )
+    if include_wang:
+        ax.errorbar(
+            wang_theta, wang_energy, xerr=wang_theta_err, yerr=wang_energy_err,
+            fmt="none", ecolor=WANG_EDGE, elinewidth=0.5, capsize=0, alpha=0.55, zorder=2,
+        )
+        ax.scatter(
+            wang_theta, wang_energy, s=16, marker="D", c=WANG_COLOR, edgecolors=WANG_EDGE,
+            linewidths=0.35, zorder=4, label=f"Wang et al. (2018) ({len(wang)})",
+        )
 
     eiso = eiso_1e52 * 1.0e52
     ax.errorbar(
         [theta_deg], [eiso], yerr=[[eiso_err_lo * 1.0e52], [eiso_err_hi * 1.0e52]],
-        fmt="none", ecolor="black", elinewidth=0.8, capsize=2, zorder=5,
+        fmt="none", ecolor="black", elinewidth=0.7, capsize=1.5, zorder=5,
     )
-    ax.scatter([theta_deg], [eiso], s=220, marker="*", c="black", zorder=6, label=grb_label)
+    ax.scatter([theta_deg], [eiso], s=90, marker="*", c="black", zorder=6, label=grb_label)
 
     ax.set_xscale("log")
     ax.set_yscale("log")
@@ -1500,18 +1596,20 @@ def plot_frail_relation(output_dir, eiso_1e52, eiso_err_lo, eiso_err_hi, theta_d
         ax,
         np.concatenate([frail_theta, wang_theta]),
         np.concatenate([frail_energy, wang_energy]),
-        True, True,
+        True, True, brief_label=True,
     )
     ax.set_xlabel(r"Jet opening angle $\theta_j$ (deg)")
     ax.set_ylabel(r"$E_{\mathrm{iso}}$ (erg)")
     _style_axes(ax)
-    ax.legend(fontsize=7.5, frameon=True, framealpha=0.94, edgecolor="none", loc="center left", bbox_to_anchor=(1.02, 0.5))
-    outfile = Path(output_dir) / "frail_relation.png"
-    fig.savefig(outfile, dpi=160, bbox_inches="tight")
+    _relation_legend(ax)
+    fig.subplots_adjust(left=0.18, right=0.97, bottom=0.28, top=0.97)
+    outfile = Path(output_dir) / ("frail_relation.png" if include_wang else "frail_relation_2001.png")
+    fig.savefig(outfile, dpi=300, bbox_inches="tight")
     plt.close(fig)
+    wang_note = f", {len(wang)} from Wang et al. (2018) Table 5" if include_wang else ""
     print(
         f"Jet angles: {len(measured)} from Frail et al. (2001), "
-        f"{len(lower) + len(upper)} Frail limits, {len(wang)} from Wang et al. (2018) Table 5"
+        f"{len(lower) + len(upper)} Frail limits{wang_note}"
     )
     print(f"Wrote {outfile}")
     return outfile
@@ -1543,13 +1641,14 @@ def plot_ghirlanda_relation(
     peak = wang["Ep"].to_numpy(float) * redshift
     peak_err = _log_errors(peak, wang["Ep_err"].to_numpy(float) * redshift)
 
-    fig, ax = plt.subplots(figsize=(6.4, 4.7))
+    _apply_relation_style()
+    fig, ax = plt.subplots(figsize=RELATION_FIGSIZE)
     ax.errorbar(
         energy, peak, xerr=energy_err, yerr=peak_err,
-        fmt="none", ecolor=WANG_EDGE, elinewidth=0.55, capsize=0, alpha=0.55, zorder=2,
+        fmt="none", ecolor=WANG_EDGE, elinewidth=0.5, capsize=0, alpha=0.55, zorder=2,
     )
     ax.scatter(
-        energy, peak, s=28, marker="D", c=WANG_COLOR, edgecolors=WANG_EDGE,
+        energy, peak, s=16, marker="D", c=WANG_COLOR, edgecolors=WANG_EDGE,
         linewidths=0.35, zorder=4, label=f"Wang et al. (2018) ({len(wang)})",
     )
 
@@ -1559,19 +1658,20 @@ def plot_ghirlanda_relation(
         [this_energy], [ep_z],
         xerr=[[eiso_err_lo * 1.0e52 * beaming], [eiso_err_hi * 1.0e52 * beaming]],
         yerr=[[ep_err_lo], [ep_err_hi]],
-        fmt="none", ecolor="black", elinewidth=0.8, capsize=2, zorder=5,
+        fmt="none", ecolor="black", elinewidth=0.7, capsize=1.5, zorder=5,
     )
-    ax.scatter([this_energy], [ep_z], s=220, marker="*", c="black", zorder=6, label=grb_label)
+    ax.scatter([this_energy], [ep_z], s=90, marker="*", c="black", zorder=6, label=grb_label)
 
     ax.set_xscale("log")
     ax.set_yscale("log")
-    add_relation_fit(ax, energy, peak, True, True)
+    add_relation_fit(ax, energy, peak, True, True, brief_label=True)
     ax.set_xlabel(r"$E_{\gamma}$ (erg)")
     ax.set_ylabel(r"$E_{\mathrm{p,z}}$ (keV)")
     _style_axes(ax)
-    ax.legend(fontsize=7.5, frameon=True, framealpha=0.94, edgecolor="none", loc="center left", bbox_to_anchor=(1.02, 0.5))
+    _relation_legend(ax)
+    fig.subplots_adjust(left=0.18, right=0.97, bottom=0.28, top=0.97)
     outfile = Path(output_dir) / "ghirlanda_relation.png"
-    fig.savefig(outfile, dpi=160, bbox_inches="tight")
+    fig.savefig(outfile, dpi=300, bbox_inches="tight")
     plt.close(fig)
     print(f"Ghirlanda relation: {len(wang)} jet-break measurements from Wang et al. (2018)")
     print(f"Wrote {outfile}")
@@ -1750,6 +1850,10 @@ def main():
     else:
         plot_frail_relation(
             target.output_dir, values["Eiso"][0], values["Eiso"][1], values["Eiso"][2], target.theta, target.label,
+        )
+        plot_frail_relation(
+            target.output_dir, values["Eiso"][0], values["Eiso"][1], values["Eiso"][2], target.theta, target.label,
+            include_wang=False,
         )
         plot_ghirlanda_relation(
             target.output_dir,

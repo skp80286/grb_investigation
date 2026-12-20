@@ -1,7 +1,7 @@
 """Figures, tables and derived numbers for the LAT subsection of the GRB 260924A paper.
 
 Run in the fermi environment from the repository root after executing
-GRB260924A_Fermi_LAT_analysis.ipynb:  python paper/lat/make_lat_products.py
+GRB260924A_Fermi_LAT_analysis.ipynb:  python paper/lat/GRB260924A/make_lat_products.py
 """
 import json
 import sys
@@ -17,7 +17,7 @@ from astropy.io import fits
 import astropy.units as u
 from scipy import optimize, stats
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 import lat_grb_tools as L
 
@@ -29,8 +29,11 @@ WORK = ROOT / 'work/GRB260924A'
 GBM_DIR = ROOT / 'data/GRB260924A/gbm'
 FT1 = ROOT / 'data/GRB260924A/lat/lat_extended.fits'
 FT2 = ROOT / 'data/GRB260924A/lat/lat_spacecraft.fits'
+XRT_WT = ROOT / 'data/GRB260924A/xrt/burst_analyser/XRT_XRTBand_WT.dat'
 
 T0 = 811905208.561746
+# Swift/BAT trigger 01:13:28 UT; Fermi T0 01:13:23.562 UT.
+SWIFT_MINUS_FERMI = 4.438
 RA, DEC, Z = 133.76, 12.04, 3.51
 EMIN, EMAX = 100., 100_000.
 TS_MIN = 25.
@@ -227,9 +230,15 @@ blocks = L.gbm_blocks(lc, gbkg, p0=0.01)
 lmid = 0.5 * (lc.t_lo + lc.t_hi)
 brate = gbkg / lc.livetime
 
+# Burst-analyser unabsorbed 0.3-10 keV flux; times are seconds since the Swift trigger.
+xrt_wt = pd.read_csv(XRT_WT, header=None,
+                     names=['t', 'tp', 'tn', 'flux', 'fp', 'fn', 'fpe', 'fne',
+                            'gamma', 'gp', 'gn', 'ecf', 'ecfp', 'ecfn'])
+xrt_wt['t'] = xrt_wt.t + SWIFT_MINUS_FERMI
+
 # Figure 2: multi-panel light curve
-fig, axes = plt.subplots(4, 1, figsize=(7, 8.2), sharex=True, gridspec_kw=dict(hspace=0,
-                                                                                height_ratios=[1, 1, 1.2, 1]))
+fig, axes = plt.subplots(5, 1, figsize=(7, 10.0), sharex=True, gridspec_kw=dict(hspace=0,
+                                                                                height_ratios=[1, 1, 1.2, 1, 1.15]))
 ax = axes[0]
 ax.step(lmid, (lc.counts / lc.livetime - brate) / 1e3, where='mid', color='0.6', lw=.5)
 bmid = 0.5 * (blocks.t_lo + blocks.t_hi)
@@ -278,6 +287,16 @@ ax.axhspan(ic['mean'] - ic['err'], ic['mean'] + ic['err'], color=C_B, alpha=.2, 
 ax.axhline(ic['mean'], color=C_B, lw=.8)
 ax.set_ylabel(r'Photon index $\gamma$')
 ax.set_ylim(-3.9, -0.9)
+
+ax = axes[4]
+xrt_vis = xrt_wt[(xrt_wt.t >= -30) & (xrt_wt.t <= 1000)]
+ax.errorbar(xrt_vis.t, xrt_vis.flux, xerr=[-xrt_vis.tn, xrt_vis.tp],
+            yerr=[-xrt_vis.fne, xrt_vis.fpe], fmt='o', ms=2.4, color=C_S, mfc=C_S,
+            elinewidth=.6, capsize=0, lw=0)
+ax.set_yscale('log')
+ax.set_ylim((xrt_vis.flux + xrt_vis.fne).min() / 1.5, (xrt_vis.flux + xrt_vis.fpe).max() * 1.8)
+ax.set_ylabel(r'$F_{0.3-10\,\mathrm{keV}}$' + '\n' + r'(erg cm$^{-2}$ s$^{-1}$)')
+ax.text(.99, .9, 'Swift-XRT WT, 0.3-10 keV', ha='right', va='top', transform=ax.transAxes, fontsize=7)
 ax.set_xlabel(r'$t - T_0$ (s)')
 for ax in axes:
     for _, ep in episodes.iterrows():
@@ -285,7 +304,7 @@ for ax in axes:
     ax.axvline(B_START, color=C_B, ls=':', lw=.8)
     ax.axvline(B_STOP, color=C_B, ls=':', lw=.8)
 axes[0].set_xlim(-30, 1000)
-for a, lab in zip(axes, 'abcd'):
+for a, lab in zip(axes, 'abcde'):
     a.text(.01, .9, f'({lab})', transform=a.transAxes, fontsize=9, va='top')
 fig.align_ylabels(axes)
 fig.savefig(FIG / 'lat_lightcurve.pdf')

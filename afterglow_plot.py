@@ -330,12 +330,25 @@ def lc_plot(
     gs = fig.add_gridspec(2, 1, height_ratios=[1.0, 0.2], hspace=0.05)
     ax = fig.add_subplot(gs[0])
 
-    # Component styles (VegasAfterglow FS-SSC / RS / RS-SSC). Same colour as
-    # the band total; dotted lines. Legend proxies are added once below.
+    # Component styles (VegasAfterglow FS-SSC / RS / RS-SSC). Drawn only for
+    # a few representative bands; distinct dash patterns; band colour.
+    _COMPONENT_BANDS = ("X-ray(1keV)", "r", "radio(15GHz)")
     _COMPONENT_STYLE = {
-        "fwd_ssc": {"label": "FS SSC", "linestyle": ":", "alpha": 0.85},
-        "rvs_sync": {"label": "RS", "linestyle": ":", "alpha": 0.75},
-        "rvs_ssc": {"label": "RS SSC", "linestyle": ":", "alpha": 0.65},
+        "fwd_ssc": {
+            "label": "FS SSC",
+            "linestyle": (0, (1, 1.5)),
+            "alpha": 0.85,
+        },
+        "rvs_sync": {
+            "label": "RS",
+            "linestyle": (0, (4, 2)),
+            "alpha": 0.8,
+        },
+        "rvs_ssc": {
+            "label": "RS SSC",
+            "linestyle": (0, (6, 2, 1, 2)),
+            "alpha": 0.75,
+        },
     }
     components_present = set()
 
@@ -373,6 +386,8 @@ def lc_plot(
             alpha=1,
         )
 
+        if band not in _COMPONENT_BANDS:
+            continue
         for key, style in _COMPONENT_STYLE.items():
             comps = curve.get("components") or {}
             if key not in comps:

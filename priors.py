@@ -743,6 +743,31 @@ priors_GRB260924A_tophat_xi1 = {
     "logksi": {"low": -2.0, "high": 1.0},
 }
 
+# Paper TH-Wind with theta_c fixed at 2 deg (log10 of radians).
+priors_GRB260924A_tophat_xi1_thc2deg = {
+    **{k: dict(v) for k, v in priors_GRB260924A_tophat_xi1.items()},
+    "logthc": {"low": -1.4570926367, "high": -1.4570926367},
+}
+
+# Same paper TH-Wind priors, but raise the eps_B ceiling:
+# log10(eps_B) in [-5, -0.4] instead of [-5, -1].
+priors_GRB260924A_tophat_xi1_epsb04 = {
+    **{k: dict(v) for k, v in priors_GRB260924A_tophat_xi1.items()},
+    "logepsb": {"low": -5.0, "high": -0.4},
+}
+
+# Paper models with log10(eps_B) upper limit raised to -0.2 (lower bound unchanged).
+priors_GRB260924A_tophat_xi1_epsb02 = {
+    **{k: dict(v) for k, v in priors_GRB260924A_tophat_xi1.items()},
+    "logepsb": {"low": -5.0, "high": -0.2},
+}
+
+# New paper TH-Wind (eps_B to -0.2) with theta_c fixed at 2 deg.
+priors_GRB260924A_tophat_xi1_epsb02_thc2deg = {
+    **{k: dict(v) for k, v in priors_GRB260924A_tophat_xi1_epsb02.items()},
+    "logthc": {"low": -1.4570926367, "high": -1.4570926367},
+}
+
 # Top-hat + pure ISM, same viewing prior as tophat_xi1 (logksi to +1) so
 # TH-Wind vs TH-ISM isolates the medium.
 priors_GRB260924A_tophat_ISM_xi1 = {
@@ -763,6 +788,62 @@ priors_GRB260924A_gaussian_ISM = {
 priors_GRB260924A_pl_ISM_s4_xi1 = {
     **{k: dict(v) for k, v in priors_GRB260924A_pl_ISM_s4.items()},
     "logksi": {"low": -2.0, "high": 1.0},
+}
+
+# Same as pl_ISM_s4_xi1 but with a shallower structure index s=2 fixed.
+priors_GRB260924A_pl_ISM_s2_xi1 = {
+    **{k: dict(v) for k, v in priors_GRB260924A_pl_ISM_s4_xi1.items()},
+    "s": {"low": 2.0, "high": 2.0},
+}
+
+# Power-law ISM with free structure index s (same viewing/medium priors).
+priors_GRB260924A_pl_ISM_sfree_xi1 = {
+    **{k: dict(v) for k, v in priors_GRB260924A_pl_ISM_s4_xi1.items()},
+    "s": {"low": 1.0, "high": 8.0},
+}
+
+# Same free-s PL--ISM prior, but cap the structure index at s=5.
+priors_GRB260924A_pl_ISM_smax5_xi1 = {
+    **{k: dict(v) for k, v in priors_GRB260924A_pl_ISM_sfree_xi1.items()},
+    "s": {"low": 1.0, "high": 5.0},
+}
+
+priors_GRB260924A_pl_ISM_sfree_xi1_epsb02 = {
+    **{k: dict(v) for k, v in priors_GRB260924A_pl_ISM_sfree_xi1.items()},
+    "logepsb": {"low": -5.0, "high": -0.2},
+}
+
+# New paper PL--ISM (eps_B to -0.2) with the structure index capped at s=5.
+priors_GRB260924A_pl_ISM_smax5_epsb02 = {
+    **{k: dict(v) for k, v in priors_GRB260924A_pl_ISM_sfree_xi1_epsb02.items()},
+    "s": {"low": 1.0, "high": 5.0},
+}
+
+# Power-law wind: paper PL--ISM priors, with n0=0 and the TH--Wind
+# logA and k_m ranges.
+priors_GRB260924A_pl_Wind_smax5_epsb02 = {
+    **{k: dict(v) for k, v in priors_GRB260924A_pl_ISM_smax5_epsb02.items()},
+}
+priors_GRB260924A_pl_Wind_smax5_epsb02.pop("logn0", None)
+priors_GRB260924A_pl_Wind_smax5_epsb02.pop("A", None)
+priors_GRB260924A_pl_Wind_smax5_epsb02["n0"] = {"low": 0.0, "high": 0.0}
+priors_GRB260924A_pl_Wind_smax5_epsb02["logA"] = {"low": -4.0, "high": 1.0}
+priors_GRB260924A_pl_Wind_smax5_epsb02["k_m"] = {"low": 0.0, "high": 2.2}
+
+# Same PL--Wind prior, with the electron index opened down to p=2.01.
+priors_GRB260924A_pl_Wind_smax5_epsb02_p201 = {
+    **{k: dict(v) for k, v in priors_GRB260924A_pl_Wind_smax5_epsb02.items()},
+    "p": {"low": 2.01, "high": 3.0},
+}
+
+priors_GRB260924A_tophat_ISM_xi1_epsb02 = {
+    **{k: dict(v) for k, v in priors_GRB260924A_tophat_ISM_xi1.items()},
+    "logepsb": {"low": -5.0, "high": -0.2},
+}
+
+priors_GRB260924A_gaussian_ISM_epsb02 = {
+    **{k: dict(v) for k, v in priors_GRB260924A_gaussian_ISM.items()},
+    "logepsb": {"low": -5.0, "high": -0.2},
 }
 
 
@@ -1094,9 +1175,22 @@ priors_map = {
     "GRB260924A_onaxis_p22_LATlf": priors_GRB260924A_onaxis_p22_LATlf,
     "GRB260924A_pl_ISM_s4": priors_GRB260924A_pl_ISM_s4,
     "GRB260924A_tophat_xi1": priors_GRB260924A_tophat_xi1,
+    "GRB260924A_tophat_xi1_thc2deg": priors_GRB260924A_tophat_xi1_thc2deg,
+    "GRB260924A_tophat_xi1_epsb04": priors_GRB260924A_tophat_xi1_epsb04,
+    "GRB260924A_tophat_xi1_epsb02": priors_GRB260924A_tophat_xi1_epsb02,
+    "GRB260924A_tophat_xi1_epsb02_thc2deg": priors_GRB260924A_tophat_xi1_epsb02_thc2deg,
     "GRB260924A_tophat_ISM_xi1": priors_GRB260924A_tophat_ISM_xi1,
     "GRB260924A_gaussian_ISM": priors_GRB260924A_gaussian_ISM,
     "GRB260924A_pl_ISM_s4_xi1": priors_GRB260924A_pl_ISM_s4_xi1,
+    "GRB260924A_pl_ISM_s2_xi1": priors_GRB260924A_pl_ISM_s2_xi1,
+    "GRB260924A_pl_ISM_sfree_xi1": priors_GRB260924A_pl_ISM_sfree_xi1,
+    "GRB260924A_pl_ISM_smax5_xi1": priors_GRB260924A_pl_ISM_smax5_xi1,
+    "GRB260924A_pl_ISM_sfree_xi1_epsb02": priors_GRB260924A_pl_ISM_sfree_xi1_epsb02,
+    "GRB260924A_pl_ISM_smax5_epsb02": priors_GRB260924A_pl_ISM_smax5_epsb02,
+    "GRB260924A_pl_Wind_smax5_epsb02": priors_GRB260924A_pl_Wind_smax5_epsb02,
+    "GRB260924A_pl_Wind_smax5_epsb02_p201": priors_GRB260924A_pl_Wind_smax5_epsb02_p201,
+    "GRB260924A_tophat_ISM_xi1_epsb02": priors_GRB260924A_tophat_ISM_xi1_epsb02,
+    "GRB260924A_gaussian_ISM_epsb02": priors_GRB260924A_gaussian_ISM_epsb02,
     "ism_plus_wind_fixlf": priors_ism_plus_wind_fixlf,
     "wind_fixlf": priors_wind_fixlf,
     "ism_fixlf": priors_ism_fixlf,

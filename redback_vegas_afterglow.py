@@ -310,6 +310,7 @@ def params_for_vegas(
     rvs_ssc=False,
     rvs_kn=True,
     tau=1.0,
+    resolutions=None,
 ):
     """Copy sampled parameters into the dict afterglow_model.model expects."""
     p = dict(params)
@@ -322,6 +323,8 @@ def params_for_vegas(
     p["rvs_ssc"] = int(rvs_ssc)
     p["rvs_kn"] = int(rvs_kn)
     p["tau"] = float(tau)
+    if resolutions is not None:
+        p["resolutions"] = tuple(float(x) for x in resolutions)
     p["use_ul"] = int(use_ul)
     if use_ksi:
         if "logksi" in p:
@@ -349,6 +352,7 @@ def vegas_afterglow(time, **params):
     rvs_ssc = params.pop("rvs_ssc", False)
     rvs_kn = params.pop("rvs_kn", True)
     tau = params.pop("tau", 1.0)
+    resolutions = params.pop("resolutions", None)
     use_ksi = bool(params.pop("use_ksi"))
     use_ul = bool(params.pop("use_ul"))
     params.pop("output_format", None)
@@ -365,6 +369,7 @@ def vegas_afterglow(time, **params):
         rvs_ssc=rvs_ssc,
         rvs_kn=rvs_kn,
         tau=tau,
+        resolutions=resolutions,
     )
     time_s = np.asarray(time, dtype=float) * day_to_s
     try:
@@ -602,6 +607,7 @@ def assemble_params(
     rvs_ssc=False,
     rvs_kn=True,
     tau=1.0,
+    resolutions=None,
 ):
     params = dict(fixed)
     for key, value in zip(search_keys, values):
@@ -619,6 +625,7 @@ def assemble_params(
         rvs_ssc=rvs_ssc,
         rvs_kn=rvs_kn,
         tau=tau,
+        resolutions=resolutions,
     )
 
 
@@ -725,6 +732,18 @@ def parse_args(argv=None):
         type=float,
         default=1.0,
         help="Central-engine duration [s] for VegasAfterglow (default: 1).",
+    )
+    parser.add_argument(
+        "--resolutions",
+        type=float,
+        nargs=3,
+        default=None,
+        metavar=("PHI", "THETA", "T"),
+        help=(
+            "VegasAfterglow grid resolution (phi_ppd, theta_ppd, t_ppd); "
+            "larger = finer. Default denser when --rvs is set. "
+            "Example: --resolutions 0.06 0.5 10"
+        ),
     )
     parser.add_argument("--livepoints", type=int, default=500)
     parser.add_argument("--label", type=str, default="")
@@ -940,6 +959,10 @@ def main(argv=None):
     logger.info("Vegas reverse-shock KN (rvs_kn): %s", args.rvs_kn)
     logger.info("Vegas engine duration tau: %s s", args.tau)
     logger.info(
+        "Vegas resolutions (phi, theta, t): %s",
+        tuple(args.resolutions) if args.resolutions is not None else "default",
+    )
+    logger.info(
         "Luminosity distance at z=%.4f: %.4f Mpc",
         args.redshift,
         cosmo.luminosity_distance(args.redshift).to("Mpc").value,
@@ -1044,6 +1067,7 @@ def main(argv=None):
                 "rvs_ssc": args.rvs_ssc,
                 "rvs_kn": args.rvs_kn,
                 "tau": args.tau,
+                "resolutions": args.resolutions,
                 "use_ksi": args.use_ksi,
                 "use_ul": args.use_ul,
             }
@@ -1140,6 +1164,7 @@ def main(argv=None):
         rvs_ssc=args.rvs_ssc,
         rvs_kn=args.rvs_kn,
         tau=args.tau,
+        resolutions=args.resolutions,
     )
     median_physical = assemble_params(
         median_values,
@@ -1217,6 +1242,9 @@ def main(argv=None):
         "rvs_ssc": bool(args.rvs_ssc),
         "rvs_kn": bool(args.rvs_kn),
         "tau": float(args.tau),
+        "resolutions": (
+            list(args.resolutions) if args.resolutions is not None else None
+        ),
         "use_ul": bool(args.use_ul),
         "priors": args.priors,
         "log_evidence": float(lnZ),

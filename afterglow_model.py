@@ -298,7 +298,8 @@ def _build_vegas_model(params):
 
     dl_cm = cosmo.luminosity_distance(params["z"]).to("cm").value
     rvs_rad = _vegas_radiation(params, reverse=True) if _vegas_rvs_enabled(params) else None
-    # Denser default grid when the reverse shock is on (matches VegasAfterglow docs).
+    # Grid resolution is (phi_ppd, theta_ppd, t_ppd); larger = finer.
+    # Default denser grid when the reverse shock is on (VegasAfterglow docs).
     resolutions = params.get("resolutions")
     if resolutions is None and rvs_rad is not None:
         resolutions = (0.06, 0.2, 10)
@@ -310,7 +311,7 @@ def _build_vegas_model(params):
         rvs_rad=rvs_rad,
     )
     if resolutions is not None:
-        kwargs["resolutions"] = tuple(resolutions)
+        kwargs["resolutions"] = tuple(float(x) for x in resolutions)
     return Model(**kwargs)
 
 
